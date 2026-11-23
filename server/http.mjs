@@ -74,8 +74,9 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
           chunks.push(chunk)
         }
         const xml = Buffer.concat(chunks).toString('utf8')
-        response.setHeader('Content-Type','text/plain; charset=utf-8')
-        return response.end(wxPlatformEvent ? wechat.handleEvent(xml,url.searchParams) : wechat.receiveMessage(accountAppId,xml,url.searchParams))
+        const reply = wxPlatformEvent ? wechat.handleEvent(xml,url.searchParams) : wechat.receiveMessage(accountAppId,xml,url.searchParams)
+        response.setHeader('Content-Type',reply === 'success' ? 'text/plain; charset=utf-8' : 'application/xml; charset=utf-8')
+        return response.end(reply)
       }
       const wxBrowser = /^\/api\/wechat\/open-platform\/(launch|complete)\/([A-Za-z0-9_-]{43})$/.exec(route)
       if (wxBrowser && (method === 'GET' || (method === 'POST' && wxBrowser[1] === 'launch'))) {
@@ -219,6 +220,7 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         if (route === '/api/client/wechat-open/start') return json(await wechat.start(caller))
         if (route === '/api/client/wechat-open/progress') return json(wechat.progress(caller,body.state))
         if (route === '/api/client/wechat-open/token') return json(await wechat.accessToken(caller,body.appId))
+        if (route === '/api/client/wechat-open/reply-rules') return json(wechat.replyRules(caller,body))
         fail('公众号接入接口不存在',404)
       }
       if (route.startsWith('/api/client/identity/') && method === 'POST') {

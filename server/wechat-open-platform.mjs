@@ -1,6 +1,7 @@
 import { createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { fail } from './store.mjs'
 import { open, seal } from './sms.mjs'
+import { encryptedTextReply, normalizeReplyRules, selectReply } from './wechat-open-replies.mjs'
 
 const idPattern = /^wx[a-zA-Z0-9]{16}$/
 const originalIdPattern = /^gh_[A-Za-z0-9_]{1,64}$/
@@ -12,21 +13,31 @@ export const wechatMessagePrefix = '/api/wechat/open-platform/messages/'
 const callbackPath = '/api/wechat/open-platform/complete'
 const launchPath = '/api/wechat/open-platform/launch'
 const feature = 'official_wechat_notifications'
+const callbackWindow = 600
+const xmlEntities = { amp:'&', lt:'<', gt:'>', quot:'"', apos:"'" }
 
 // We only read these scalar provider fields; reject declarations and never
 // resolve entities or parse user-authored structures.
-function xmlField(xml, name) {
+function xmlField(xml, name, decode = false) {
   if (typeof xml !== 'string' || /<!\s*(?:DOCTYPE|ENTITY)/i.test(xml)) fail('微信事件格式无效', 400)
   const matches = [...xml.matchAll(new RegExp('<' + name + '>\\s*(?:<!\\[CDATA\\[([^]*?)\\]\\]>|([^<]*?))\\s*</' + name + '>', 'g'))]
   if (matches.length > 1) fail('微信事件字段重复', 400)
-  return matches.length ? (matches[0][1] ?? matches[0][2]).trim() : ''
+  if (!matches.length) return ''
+  const [, cdata, plain] = matches[0]
+  if (cdata != null || !decode) return (cdata ?? plain).trim()
+  return plain.replace(/&(amp|lt|gt|quot|apos|#x[\da-fA-F]{1,6}|#\d{1,7});/g, (raw, entity) => {
+    if (Object.hasOwn(xmlEntities,entity)) return xmlEntities[entity]
+    const code = entity.startsWith('#x') ? Number.parseInt(entity.slice(2),16) : Number(entity.slice(1))
+    return code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 0xd7ff) ||
+      (code >= 0xe000 && code <= 0xfffd) || (code >= 0x10000 && code <= 0x10ffff) ? String.fromCodePoint(code) : raw
+  }).trim()
 }
 
 export function decryptOpenPlatformEvent(xml, query, config, at = Date.now()) {
   const encrypted = xmlField(xml, 'Encrypt')
   const timestamp = query.get('timestamp') || '', nonce = query.get('nonce') || ''
   const signature = query.get('msg_signature') || ''
-  if (!/^\d{10}$/.test(timestamp) || Math.abs(at / 1000 - Number(timestamp)) > 600 ||
+  if (!/^\d{10}$/.test(timestamp) || Math.abs(at / 1000 - Number(timestamp)) > callbackWindow ||
       !/^[\w-]{1,80}$/.test(nonce) || !/^[a-f0-9]{40}$/.test(signature) || !/^[A-Za-z0-9+/]+={0,2}$/.test(encrypted))
     fail('微信事件签名无效', 403)
   const expected = createHash('sha1').update([config.token, timestamp, nonce, encrypted].sort().join('')).digest()
@@ -78,6 +89,16 @@ export class WechatOpenPlatform {
         original_id TEXT NOT NULL UNIQUE, last_event_at INTEGER NOT NULL DEFAULT 0,
         last_received_at INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS wechat_open_reply_rules (
+        app_id TEXT PRIMARY KEY REFERENCES wechat_open_accounts(app_id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL CHECK(revision>0), rules_cipher TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS wechat_open_reply_receipts (
+        app_id TEXT NOT NULL REFERENCES wechat_open_accounts(app_id) ON DELETE CASCADE,
+        message_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
+        PRIMARY KEY(app_id,message_hash)
+      );
+      CREATE INDEX IF NOT EXISTS wechat_open_reply_receipts_expiry ON wechat_open_reply_receipts(expires_at);
     `)
   }
 
@@ -162,6 +183,12 @@ export class WechatOpenPlatform {
             WHERE component_id=? AND app_id=? AND event_time<=? AND status='ACTIVE'`).run(at, config.appId, appId, at)
           if (revoked.changes) {
             this.db.prepare('DELETE FROM wechat_open_message_routes WHERE app_id=?').run(appId)
+            const account = this.db.prepare('SELECT instance_id FROM wechat_open_accounts WHERE app_id=?').get(appId)
+            const current = this.db.prepare('SELECT revision FROM wechat_open_reply_rules WHERE app_id=?').get(appId)?.revision ?? 0
+            // Keep a revision tombstone to invalidate pre-revocation edits, even
+            // for an account that never had any rules. Reauthorization cannot
+            // reactivate the cleared rule set.
+            this.writeReplyRules(appId,account.instance_id,Math.min(current+1,Number.MAX_SAFE_INTEGER),[])
             this.store.audit('wechat', 'REVOKE_WECHAT_OPEN_ACCOUNT', appId)
           }
         })
@@ -181,10 +208,10 @@ export class WechatOpenPlatform {
     const at = Number(xmlField(xml, 'CreateTime'))
     const now = Math.floor(this.now() / 1000)
     if (!originalIdPattern.test(receiver) || !/^[A-Za-z_]{1,32}$/.test(type) ||
-        !Number.isSafeInteger(at) || at <= 0 || at > now + 600) fail('微信消息字段无效', 400)
+        !Number.isSafeInteger(at) || at <= 0 || at > now + callbackWindow) fail('微信消息字段无效', 400)
     // A provider validation push may precede a tenant's authorization. Ack it
     // without assigning an owner or retaining any personal data.
-    const route = config.enabled && this.db.prepare(`SELECT a.instance_id, m.original_id
+    const route = config.enabled && this.db.prepare(`SELECT a.instance_id, a.event_time, m.original_id
       FROM wechat_open_accounts a JOIN wechat_open_message_routes m ON a.app_id=m.app_id
       WHERE a.app_id=? AND a.component_id=? AND a.status='ACTIVE'`).get(appId,config.appId)
     if (!route) return 'success'
@@ -195,7 +222,78 @@ export class WechatOpenPlatform {
     // A replay or late event must not move the health timestamp forward.
     this.db.prepare(`UPDATE wechat_open_message_routes SET last_event_at=?,last_received_at=?
       WHERE app_id=? AND last_event_at<?`).run(at,now,appId,at)
-    return 'success'
+
+    // Stale pushes may still acknowledge receipt, but cannot trigger a reply.
+    if (at < now - callbackWindow || at < route.event_time) return 'success'
+    const isText = type === 'text', isSubscribe = type === 'event' && xmlField(xml,'Event') === 'subscribe'
+    if (!isText && !isSubscribe) return 'success'
+    const sender = xmlField(xml,'FromUserName')
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(sender)) return 'success'
+    const msgId = isText ? xmlField(xml,'MsgId') : ''
+    if (isText && !/^[1-9]\d{0,19}$/.test(msgId)) return 'success'
+    const text = isText && xmlField(xml,'Content',true)
+    if (isText && !text) return 'success'
+    const messageHash = hash(isText ? 'text:'+msgId : 'subscribe:'+sender+':'+at)
+
+    return this.store.transaction(() => {
+      // Check the binding and the platform revision again inside the same write
+      // transaction as deduplication, including when another process revoked it.
+      if (this.row()?.revision !== config.revision || !this.db.prepare(`SELECT 1
+        FROM wechat_open_accounts a JOIN wechat_open_message_routes m ON m.app_id=a.app_id
+        WHERE a.app_id=? AND a.instance_id=? AND a.component_id=? AND a.status='ACTIVE'
+          AND m.original_id=? AND a.event_time<=?`).get(appId,route.instance_id,config.appId,receiver,at)) return 'success'
+      this.assertEntitled(route.instance_id)
+      const { rules } = this.readReplyRules(appId,route.instance_id)
+      const reply = selectReply(rules,isText ? 'text' : 'subscribe',text)
+      if (!reply) return 'success'
+      this.db.prepare('DELETE FROM wechat_open_reply_receipts WHERE expires_at<=?').run(now)
+      const receipt = this.db.prepare('INSERT OR IGNORE INTO wechat_open_reply_receipts VALUES(?,?,?)')
+        .run(appId,messageHash,at+callbackWindow+1)
+      if (!receipt.changes) return 'success'
+      // No network send: the one response is the encrypted body of this callback.
+      return encryptedTextReply(config,receiver,sender,reply.content,now,query.get('nonce'))
+    })
+  }
+
+  readReplyRules(appId,instanceId) {
+    const row = this.db.prepare('SELECT revision,rules_cipher FROM wechat_open_reply_rules WHERE app_id=?').get(appId)
+    if (!row) return { revision:0, rules:[] }
+    const value = JSON.parse(open(row.rules_cipher,this.key))
+    if (value.appId !== appId || value.instanceId !== instanceId || value.revision !== row.revision)
+      fail('自动回复规则存储不匹配',503)
+    return { revision:row.revision, rules:value.rules }
+  }
+
+  writeReplyRules(appId,instanceId,revision,rules) {
+    const json = JSON.stringify({ appId,instanceId,revision,rules })
+    if (Buffer.byteLength(json) > 65536) fail('自动回复规则集过大',413)
+    this.db.prepare(`INSERT INTO wechat_open_reply_rules VALUES(?,?,?) ON CONFLICT(app_id)
+      DO UPDATE SET revision=excluded.revision,rules_cipher=excluded.rules_cipher`).run(appId,revision,seal(json,this.key))
+  }
+
+  replyRules(instanceId, body) {
+    const appId = body.appId
+    if (typeof appId !== 'string' || !idPattern.test(appId)) fail('公众号参数无效')
+    const replacing = Object.hasOwn(body,'rules')
+    return this.store.transaction(() => {
+      const config = this.row()
+      if (!config?.enabled || !this.key) fail('微信开放平台未启用',503)
+      this.assertEntitled(instanceId)
+      if (!this.db.prepare(`SELECT 1 FROM wechat_open_accounts
+        WHERE app_id=? AND instance_id=? AND component_id=? AND status='ACTIVE'`).get(appId,instanceId,config.app_id))
+        fail('公众号未授权给当前实例或授权已解除',403)
+      if (!replacing) return this.readReplyRules(appId,instanceId)
+      const route = this.db.prepare('SELECT original_id FROM wechat_open_message_routes WHERE app_id=?').get(appId)
+      if (!route || !originalIdPattern.test(route.original_id))
+        fail('请重新扫码授权以启用消息回调',409,'WECHAT_MESSAGE_ROUTE_MISSING')
+      if (!Number.isSafeInteger(body.revision) || body.revision < 0) fail('请提交有效的自动回复规则版本')
+      const current = this.db.prepare('SELECT revision FROM wechat_open_reply_rules WHERE app_id=?').get(appId)?.revision ?? 0
+      if (body.revision !== current || current === Number.MAX_SAFE_INTEGER) fail('自动回复规则已变化，请重新读取后再保存',409)
+      const rules = normalizeReplyRules(body.rules), revision = current+1
+      this.writeReplyRules(appId,instanceId,revision,rules)
+      this.store.audit('client','REPLACE_WECHAT_OPEN_REPLY_RULES',appId,{instanceId,revision,count:rules.length})
+      return { revision,rules }
+    })
   }
 
   assertEntitled(instanceId) {

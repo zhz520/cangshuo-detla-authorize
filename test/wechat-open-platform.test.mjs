@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createCipheriv, createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
 import { AuthorityStore } from '../server/store.mjs'
 import { SmsService } from '../server/sms.mjs'
 import { createAuthorityServer } from '../server/http.mjs'
@@ -31,6 +31,28 @@ function envelope(xml, receiveId = appId) {
   const sig = createHash('sha1').update([token,timestamp,nonce,value].sort().join('')).digest('hex')
   return { raw:'<xml><Encrypt><![CDATA[' + value + ']]></Encrypt></xml>',
     query:new URLSearchParams({timestamp,nonce,msg_signature:sig}) }
+}
+
+async function decodeReply(response) {
+  assert.equal(response.status,200)
+  assert.match(response.headers.get('content-type'),/^application\/xml/)
+  const xml = await response.text()
+  const [, encrypted, signature, timestamp, nonce] = xml.match(/^<xml><Encrypt><!\[CDATA\[([^\]]+)\]\]><\/Encrypt><MsgSignature><!\[CDATA\[([^\]]+)\]\]><\/MsgSignature><TimeStamp>(\d+)<\/TimeStamp><Nonce><!\[CDATA\[([^\]]+)\]\]><\/Nonce><\/xml>$/) || []
+  assert.ok(encrypted,'expected an encrypted WeChat response')
+  assert.equal(createHash('sha1').update([token,timestamp,nonce,encrypted].sort().join('')).digest('hex'),signature)
+  assert.equal(nonce,'test_nonce')
+  const cipher = createDecipheriv('aes-256-cbc',aesKey,aesKey.subarray(0,16)).setAutoPadding(false)
+  const raw = Buffer.concat([cipher.update(Buffer.from(encrypted,'base64')),cipher.final()])
+  const padding = raw.at(-1)
+  assert.ok(padding >= 1 && padding <= 32 && raw.length % 32 === 0)
+  assert.ok(raw.subarray(-padding).every(byte=>byte===padding))
+  const end = 20 + raw.readUInt32BE(16)
+  assert.equal(raw.subarray(end,-padding).toString(),appId)
+  const clear = raw.subarray(20,end).toString()
+  assert.match(clear,/<ToUserName><!\[CDATA\[fixture-openid\]\]><\/ToUserName>/)
+  assert.match(clear,new RegExp('<FromUserName><!\\[CDATA\\['+originalId+'\\]\\]></FromUserName>'))
+  assert.ok(clear.includes('<CreateTime>'+timestamp+'</CreateTime><MsgType><![CDATA[text]]></MsgType>'))
+  return clear.match(/<Content><!\[CDATA\[([^]*?)\]\]><\/Content>/)[1].replaceAll(']]]]><![CDATA[>',']]>')
 }
 
 test('Open Platform settings, authenticated instance flow, ownership, revoke and credential isolation', async t => {
@@ -204,6 +226,85 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.equal(wx.settings().messageReceivedAt,received)
   assert.equal(store.db.prepare("SELECT last_received_at FROM wechat_open_message_routes WHERE app_id=?").get(secondAuthorizer).last_received_at,0)
   assert.equal((await (await fetch(base+configRoute,{headers:{cookie}})).text()).includes('test-visible-only-in-transport'),false)
+
+  const rulesApi = (client, fields={}, target=authorizer) => signed(client,'reply-rules',{appId:target,...fields})
+  const getRules = async (client=a,target=authorizer) => {
+    const response = await rulesApi(client,{},target)
+    assert.equal(response.status,200)
+    return response.json()
+  }
+  const defaultRule = {id:1,ruleType:'DEFAULT',keyword:'',matchMode:'EXACT',replyType:'TEXT',content:'通用说明',priority:1000,enabled:true}
+  const subscribeRule = {...defaultRule,id:2,ruleType:'SUBSCRIBE',content:'感谢关注 😀'}
+  const keywordRule = {...defaultRule,id:3,ruleType:'KEYWORD',keyword:'Help & Go',content:'回复 & < > ]]> / 😀',priority:-1000}
+  const containsRule = {...keywordRule,id:4,keyword:'help',matchMode:'CONTAINS',content:'包含关键词'}
+  const disabledRule = {...keywordRule,id:5,priority:500,enabled:false,content:'不能出现'}
+  assert.deepEqual(await getRules(),{revision:0,rules:[]})
+  assert.deepEqual(await getRules(b,secondAuthorizer),{revision:0,rules:[]})
+  assert.equal((await rulesApi(b)).status,403)
+  assert.equal((await rulesApi(b,{revision:0,rules:[]})).status,403)
+  assert.equal((await send('/api/client/wechat-open/reply-rules',{appId:authorizer})).status,401)
+
+  // Simulate an authorized legacy account created before the OriginalID was saved.
+  store.db.prepare('DELETE FROM wechat_open_message_routes WHERE app_id=?').run(authorizer)
+  assert.deepEqual(await getRules(),{revision:0,rules:[]})
+  assert.equal((await rulesApi(b,{revision:0,rules:[defaultRule]})).status,403)
+  for (const rules of [[defaultRule],[]]) {
+    const blocked=await rulesApi(a,{revision:0,rules})
+    assert.equal(blocked.status,409)
+    assert.deepEqual(await blocked.json(),{message:'请重新扫码授权以启用消息回调',errorCode:'WECHAT_MESSAGE_ROUTE_MISSING'})
+  }
+  assert.equal(store.db.prepare('SELECT 1 FROM wechat_open_reply_rules WHERE app_id=?').get(authorizer),undefined)
+  const refreshed=await launch(a)
+  assert.equal((await fetch(base+refreshed.path,{headers:{cookie:refreshed.browserCookie}})).status,200)
+  assert.equal(store.db.prepare('SELECT original_id FROM wechat_open_message_routes WHERE app_id=?').get(authorizer).original_id,originalId)
+  assert.deepEqual(await getRules(),{revision:0,rules:[]})
+
+  for (const rules of [null,[null],Array(101).fill(defaultRule),[defaultRule,defaultRule],
+    ...[{id:'1'},{id:0},{id:2**53},{priority:-1001},{priority:1001},{priority:2.5},{enabled:1},{replyType:'IMAGE'},
+      {ruleType:'FOLLOW'},{matchMode:'REGEX'},{keyword:'x'},{content:'界'.repeat(683)},{content:'bad\u0000'}].map(change=>[{...defaultRule,...change}]),
+    [{...keywordRule,keyword:' '}], [{...keywordRule,keyword:'x'.repeat(121)}]]) {
+    assert.equal((await rulesApi(a,{revision:0,rules})).status,400)
+  }
+  assert.equal((await rulesApi(a,{rules:[]})).status,400)
+  assert.equal((await rulesApi(a,{revision:'0',rules:[]})).status,400)
+  assert.equal((await rulesApi(a,{revision:0,rules:Array.from({length:100},(_,i)=>({...defaultRule,id:i+1,content:'a'.repeat(700)}))})).status,413)
+  assert.deepEqual(await getRules(),{revision:0,rules:[]})
+  const inputs=[keywordRule,disabledRule,containsRule,defaultRule,subscribeRule]
+  const writes=await Promise.all([rulesApi(a,{revision:0,rules:inputs}),rulesApi(a,{revision:0,rules:inputs})])
+  assert.deepEqual(writes.map(response=>response.status).sort(),[200,409])
+  const savedRules={revision:1,rules:[defaultRule,subscribeRule,disabledRule,keywordRule,containsRule]}
+  assert.deepEqual(await writes.find(response=>response.ok).json(),savedRules)
+  assert.deepEqual(await getRules(),savedRules)
+  const encryptedRow=store.db.prepare('SELECT rules_cipher FROM wechat_open_reply_rules WHERE app_id=?').get(authorizer)
+  assert.doesNotMatch(encryptedRow.rules_cipher,/Help|通用说明|感谢关注/)
+  assert.deepEqual(await getRules(b,secondAuthorizer),{revision:0,rules:[]})
+
+  function replyEvent(inner, to=originalId, at=Math.floor(timer/1000)) {
+    return envelope('<xml><ToUserName>'+to+'</ToUserName><FromUserName>fixture-openid</FromUserName><CreateTime>'+at+'</CreateTime>'+inner+'</xml>')
+  }
+  const txt = (id,content) => '<MsgType>text</MsgType><MsgId>'+id+'</MsgId><Content>'+content+'</Content>'
+  const exact = txt('18446744073709551614','hELP &amp; go')
+  const candidates=await Promise.all([postMessage(authorizer,replyEvent(exact)),postMessage(authorizer,replyEvent(exact))])
+  assert.equal(await decodeReply(candidates.find(response=>response.headers.get('content-type').startsWith('application/xml'))),keywordRule.content)
+  assert.equal(await candidates.find(response=>response.headers.get('content-type').startsWith('text/plain')).text(),'success')
+  assert.equal(await (await postMessage(authorizer,replyEvent(exact))).text(),'success')
+  assert.equal(await decodeReply(await postMessage(authorizer,replyEvent(txt('7','please help now')))),containsRule.content)
+  assert.equal(await decodeReply(await postMessage(authorizer,replyEvent(txt('8','other')))),defaultRule.content)
+  const subscribe = '<MsgType>event</MsgType><Event>subscribe</Event>'
+  assert.equal(await decodeReply(await postMessage(authorizer,replyEvent(subscribe))),subscribeRule.content)
+  assert.equal(await (await postMessage(authorizer,replyEvent(subscribe))).text(),'success')
+  for (const inner of ['<MsgType>event</MsgType><Event>SCAN</Event>','<MsgType>event</MsgType><Event>unsubscribe</Event>',
+    '<MsgType>image</MsgType>','<MsgType>text</MsgType><Content>no-id</Content>',txt('9',' ')]) {
+    assert.equal(await (await postMessage(authorizer,replyEvent(inner))).text(),'success')
+  }
+  assert.equal(await (await postMessage(authorizer,replyEvent(txt('10','other'),originalId,Math.floor(timer/1000)-601))).text(),'success')
+  assert.equal((await postMessage(secondAuthorizer,replyEvent(txt('11','other')))).status,403)
+  assert.equal(await (await postMessage(secondAuthorizer,replyEvent(txt('11','other'),'gh_second_test'))).text(),'success')
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM wechat_open_reply_receipts').get().n,4)
+  assert.deepEqual(await (await rulesApi(a,{revision:1,rules:[]})).json(),{revision:2,rules:[]})
+  assert.equal(await (await postMessage(authorizer,replyEvent(txt('12','other')))).text(),'success')
+  assert.deepEqual(await (await rulesApi(a,{revision:2,rules:[defaultRule]})).json(),{revision:3,rules:[defaultRule]})
+
   assert.equal((await signed(b,'token',{appId:authorizer})).status,403)
   assert.deepEqual(await (await signed(a,'token',{appId:authorizer})).json(),{accessToken:'test-access'})
   assert.deepEqual(await (await signed(a,'token',{appId:authorizer})).json(),{accessToken:'test-access'})
@@ -212,12 +313,29 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.equal((await fetch(base+second.path,{headers:{cookie:second.browserCookie}})).status,409)
   store.db.prepare("UPDATE projects SET status='PAUSED' WHERE id=?").run(a.project)
   assert.equal((await signed(a,'token',{appId:authorizer})).status,403)
+  assert.equal((await rulesApi(a)).status,403)
+  assert.equal((await postMessage(authorizer,replyEvent(txt('13','paused')))).status,403)
   store.db.prepare("UPDATE projects SET status='ACTIVE' WHERE id=?").run(a.project)
+  const maintenance=store.db.prepare('SELECT maintenance_until FROM projects WHERE id=?').get(a.project).maintenance_until
+  store.db.prepare('UPDATE projects SET maintenance_until=? WHERE id=?').run(new Date(timer-1000).toISOString(),a.project)
+  assert.equal((await rulesApi(a)).status,403)
+  assert.equal((await postMessage(authorizer,replyEvent(txt('14','expired')))).status,403)
+  store.db.prepare('UPDATE projects SET maintenance_until=? WHERE id=?').run(maintenance,a.project)
   const revoked=event('<InfoType>unauthorized</InfoType><AuthorizerAppid>'+authorizer+'</AuthorizerAppid>',timer+2000)
   assert.equal(await (await push(revoked)).text(),'success')
   assert.equal((await signed(a,'token',{appId:authorizer})).status,403)
+  assert.equal((await rulesApi(a)).status,403)
   assert.equal(await (await postMessage(authorizer,message)).text(),'success')
-  assert.equal(wx.settings().messageReceivedAt,null)
+  assert.equal(store.db.prepare('SELECT 1 FROM wechat_open_message_routes WHERE app_id=?').get(authorizer),undefined)
+  assert.ok(wx.settings().messageReceivedAt,'second account receipt is unaffected by revocation')
+  timer += 3000
+  const rebound = await launch(a)
+  assert.equal((await fetch(base+rebound.path,{headers:{cookie:rebound.browserCookie}})).status,200)
+  assert.deepEqual(await getRules(),{revision:4,rules:[]})
+  assert.equal((await rulesApi(a,{revision:3,rules:[defaultRule]})).status,409)
+  assert.equal(await (await postMessage(authorizer,replyEvent(txt('15','old rules cannot reply')))).text(),'success')
+  assert.equal(await (await push(revoked)).text(),'success')
+  assert.deepEqual(await getRules(),{revision:4,rules:[]})
   timer += 61*60000
   const expired=await fetch(second.launchUrl,{headers:{cookie:second.browserCookie},redirect:'manual'})
   assert.equal(expired.status,410)
