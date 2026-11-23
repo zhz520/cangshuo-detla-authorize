@@ -56,6 +56,7 @@ export class WechatOpenPlatform {
       if (url.protocol === 'https:' && url.href === url.origin + '/') this.origin = url.origin
     } catch { /* Never derive credential callbacks from request headers. */ }
     this.inflight = new Map()
+    this.startingInstances = new Set()
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS wechat_open_component (
         id INTEGER PRIMARY KEY CHECK(id=1), app_id TEXT NOT NULL,
@@ -248,16 +249,23 @@ export class WechatOpenPlatform {
   }
   async start(instanceId) {
     if (!this.status().ready) fail(this.status().reason, 503)
+    if (this.startingInstances.has(instanceId)) fail('正在生成授权页面，请稍后再试', 429)
+    this.startingInstances.add(instanceId)
+    try { return await this.createAttempt(instanceId) }
+    finally { this.startingInstances.delete(instanceId) }
+  }
+  async createAttempt(instanceId) {
     const config = this.config(), now = this.now()
     this.db.prepare('DELETE FROM wechat_open_attempts WHERE expires_at<=?').run(now)
     if (this.db.prepare('SELECT COUNT(*) AS n FROM wechat_open_attempts WHERE instance_id=?').get(instanceId).n >= 10)
       fail('授权请求过多，请使用之前打开的页面或稍后重试', 429)
     const token = await this.component(config)
     const result = await this.wx('api_create_preauthcode', { component_appid:config.appId }, token)
-    if (!result.pre_auth_code) fail('微信未返回预授权码', 502)
+    const ttl = Number(result.expires_in)
+    if (!result.pre_auth_code || !Number.isSafeInteger(ttl) || ttl < 1) fail('微信未返回有效的预授权码', 502)
     if (this.row()?.revision !== config.revision) fail('平台配置已变化，请重新发起授权', 409)
     const state = randomBytes(32).toString('base64url')
-    const until = now + Math.min(600, Number(result.expires_in) || 600) * 1000
+    const until = this.now() + Math.min(600, ttl) * 1000
     this.db.prepare("INSERT INTO wechat_open_attempts VALUES(?,?,?,?,NULL,'PENDING',?,?,NULL)")
       .run(state, instanceId, config.revision, seal(result.pre_auth_code,this.key), now, until)
     return { state, authorizationUrl:this.origin + launchPath + '/' + state, expiresAt:new Date(until).toISOString() }
@@ -266,18 +274,26 @@ export class WechatOpenPlatform {
     if (!statePattern.test(state || '')) fail('授权会话无效', 404)
     return this.db.prepare('SELECT * FROM wechat_open_attempts WHERE id=?').get(state)
   }
-  launch(state) {
+  checkLaunch(state, browser) {
     const row = this.attempt(state), config = this.config()
     if (!row || row.status !== 'PENDING' || row.expires_at <= this.now() || !config.enabled || config.revision !== row.revision)
       fail('授权会话已失效，请从客户后台重新发起', 410)
     this.assertEntitled(row.instance_id)
-    const browser = randomBytes(32).toString('base64url')
-    const claim = this.db.prepare('UPDATE wechat_open_attempts SET browser_hash=? WHERE id=? AND browser_hash IS NULL').run(hash(browser),state)
-    if (!claim.changes) fail('授权页面已打开，请返回原窗口，或从客户后台重新发起', 409)
+    if (row.browser_hash && (!statePattern.test(browser || '') || hash(browser) !== row.browser_hash))
+      fail('该授权已在另一浏览器打开。请用原浏览器继续，或回客户后台重新生成。',409)
+    return { row, config }
+  }
+  launch(state, previousBrowser) {
+    const { row, config } = this.checkLaunch(state, previousBrowser)
+    const browser = row.browser_hash ? previousBrowser : randomBytes(32).toString('base64url')
+    if (!row.browser_hash) {
+      const claim = this.db.prepare('UPDATE wechat_open_attempts SET browser_hash=? WHERE id=? AND browser_hash IS NULL').run(hash(browser),state)
+      if (!claim.changes) fail('该授权已在另一浏览器打开，请回客户后台重新生成。',409)
+    }
     const url = new URL('https://mp.weixin.qq.com/cgi-bin/componentloginpage')
     for (const [key,value] of Object.entries({ component_appid:config.appId, pre_auth_code:open(row.pre_code_cipher,this.key),
       redirect_uri:this.origin + callbackPath + '/' + state, auth_type:'1' })) url.searchParams.set(key,value)
-    return { url:url.href, browser }
+    return { url:url.href, browser, maxAge:Math.max(1,Math.ceil((row.expires_at-this.now())/1000)) }
   }
   async complete(state, browser, authCode) {
     const row = this.attempt(state), config = this.config()
@@ -328,7 +344,7 @@ export class WechatOpenPlatform {
     const row = this.attempt(state)
     if (!row || row.instance_id !== instanceId) fail('授权会话不存在',404)
     if (row.expires_at <= this.now() || row.revision !== this.row()?.revision) return { status:'EXPIRED' }
-    if (row.status !== 'AUTHORIZED') return { status:row.status }
+    if (row.status !== 'AUTHORIZED') return { status:row.status, ...(row.status==='PENDING' ? {opened:Boolean(row.browser_hash)} : {}) }
     const account = this.db.prepare("SELECT app_id AS appId,name FROM wechat_open_accounts WHERE app_id=? AND instance_id=? AND status='ACTIVE'")
       .get(row.authorizer_id,instanceId)
     return account ? { status:'AUTHORIZED',account } : { status:'FAILED' }

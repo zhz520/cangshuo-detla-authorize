@@ -21,6 +21,11 @@ import { pipeline } from 'node:stream/promises'
 
 const equal = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && timingSafeEqual(x, y) }
 const html = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
+const wechatBrowserPage = (response,status,title,message,{continueLaunch=false}={}) => {
+  response.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'no-referrer',
+    'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://mp.weixin.qq.com; frame-ancestors 'none'; base-uri 'none'"})
+  return response.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${html(title)}</title><style>body{margin:0;background:#f6f7f8;color:#17191d;font:16px system-ui,sans-serif}main{margin:clamp(24px,8vh,100px) auto;padding:28px;max-width:510px;border-radius:14px;background:white}p{line-height:1.65;color:#4b5563}button{padding:10px 16px;border:0;border-radius:8px;background:#17191d;color:white;font:inherit;cursor:pointer}@media(max-width:600px){main{margin-inline:16px}}</style></head><body><main><h1>${html(title)}</h1><p>${html(message)}</p>${continueLaunch?'<form method="post"><button type="submit">继续前往微信</button></form>':''}</main></body></html>`)
+}
 const requestBaseUrl = request => {
   if (process.env.AUTHORITY_PUBLIC_URL) return new URL(process.env.AUTHORITY_PUBLIC_URL).origin
   const forwardedProto = String(request.headers['x-forwarded-proto'] || '').split(',', 1)[0].trim().toLowerCase()
@@ -73,23 +78,35 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         return response.end(wxPlatformEvent ? wechat.handleEvent(xml,url.searchParams) : wechat.receiveMessage(accountAppId,xml,url.searchParams))
       }
       const wxBrowser = /^\/api\/wechat\/open-platform\/(launch|complete)\/([A-Za-z0-9_-]{43})$/.exec(route)
-      if (wxBrowser && method === 'GET') {
+      if (wxBrowser && (method === 'GET' || (method === 'POST' && wxBrowser[1] === 'launch'))) {
         const [,action,state] = wxBrowser
         response.setHeader('Referrer-Policy','no-referrer')
         const name = 'wx_open_' + state
-        const cookiePath = '/api/wechat/open-platform/complete/' + state
-        if (action === 'launch') {
-          const result = wechat.launch(state)
-          response.setHeader('Set-Cookie', name + '=' + result.browser + '; Path=' + cookiePath + '; Max-Age=600; HttpOnly; Secure; SameSite=Lax')
-          response.writeHead(302,{ Location:result.url })
-          return response.end()
-        }
+        const cookiePath = '/api/wechat/open-platform/'
         const browser = (request.headers.cookie || '').split(';').map(value=>value.trim()).find(value=>value.startsWith(name+'='))?.slice(name.length+1)
-        await wechat.complete(state,browser,url.searchParams.get('auth_code'))
-        response.setHeader('Set-Cookie', name + '=; Path=' + cookiePath + '; Max-Age=0; HttpOnly; Secure; SameSite=Lax')
-        response.setHeader('Content-Type','text/html; charset=utf-8')
-        response.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-        return response.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>公众号授权成功</title><h1>公众号授权成功</h1><p>请关闭此页，返回客户后台。</p>')
+        try {
+          if (action === 'launch') {
+            // GET may be issued by prefetchers, link scanners or a reload:
+            // never bind a browser or expose the provider URL on GET.
+            if (method === 'GET') {
+              wechat.checkLaunch(state,browser)
+              return wechatBrowserPage(response,200,'微信公众号扫码授权','点击下方按钮打开微信官方扫码页。',{continueLaunch:true})
+            }
+            if (request.headers['sec-fetch-site'] === 'cross-site') fail('请在授权窗口点击继续，不要从其他站点提交。',403)
+            const result = wechat.launch(state,browser)
+            response.setHeader('Set-Cookie', name + '=' + result.browser + '; Path=' + cookiePath + '; Max-Age=' + result.maxAge + '; HttpOnly; Secure; SameSite=Lax')
+            response.writeHead(303,{ Location:result.url })
+            return response.end()
+          }
+          await wechat.complete(state,browser,url.searchParams.get('auth_code'))
+          response.setHeader('Set-Cookie', name + '=; Path=' + cookiePath + '; Max-Age=0; HttpOnly; Secure; SameSite=Lax')
+          return wechatBrowserPage(response,200,'公众号授权成功','请关闭此页，返回客户后台查看公众号。')
+        } catch (error) {
+          if (error instanceof HttpError)
+            return wechatBrowserPage(response,error.status,'暂未完成公众号授权',error.message)
+          console.error('wechat_browser_authorization_failed',error.name)
+          return wechatBrowserPage(response,500,'暂未完成公众号授权','请返回客户后台重新生成授权页；若仍失败，联系平台运营。')
+        }
       }
       const publicSupport=route.startsWith('/api/support/')
       if(publicSupport){

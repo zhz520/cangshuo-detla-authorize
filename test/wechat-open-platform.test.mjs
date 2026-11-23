@@ -48,7 +48,7 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
     return {id, project:project.id, secret:sms.rotateCredential(id,'test').secret, license:store.management.identity(id,'test')}
   }
   const a=fixture('client-a'), b=fixture('client-b')
-  let timer=Date.now(), calls=[]
+  let timer=Date.now(), calls=[], preauthGate
   const wx=new WechatOpenPlatform(store,sms.masterKey,{origin,clock:()=>timer,fetcher:async (url,req)=>{
     const action=url.pathname.split('/').at(-1)
     const body=JSON.parse(req.body)
@@ -61,7 +61,12 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
       return Response.json({component_access_token:'test-component-token',expires_in:7200})
     }
     assert.equal(url.searchParams.get('component_access_token'),'test-component-token')
-    if (action==='api_create_preauthcode') return Response.json({pre_auth_code:'fixture-preauth-code',expires_in:600})
+    if (action==='api_create_preauthcode') {
+      const gate=preauthGate
+      preauthGate=null
+      if(gate) { gate.enter(); await gate.release }
+      return Response.json({pre_auth_code:'fixture-preauth-code',expires_in:600})
+    }
     if (action==='api_query_auth') {
       assert.equal(body.authorization_code,'queryauthcode@@@fixture_01')
       return Response.json({authorization_info:{authorizer_appid:authorizer,authorizer_refresh_token:'test-refresh'}})
@@ -119,24 +124,63 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.deepEqual(await ready.json(),{ready:true,reason:''})
   assert.equal((await (await fetch(base+configRoute,{headers:{cookie}})).json()).ready,true)
 
-  async function launch(client) {
-    const response=await signed(client,'start')
+  async function launch(client, pending = signed(client,'start')) {
+    const response=await pending
     assert.equal(response.status,200)
     const attempt=await response.json()
-    const opened=await fetch(base+new URL(attempt.authorizationUrl).pathname,{redirect:'manual'})
-    assert.equal(opened.status,302)
+    const launchUrl=base+new URL(attempt.authorizationUrl).pathname
+    assert.deepEqual(await (await signed(client,'progress',{state:attempt.state})).json(),{status:'PENDING',opened:false})
+    for (const headers of [{'sec-purpose':'prefetch'},{}]) {
+      const preview=await fetch(launchUrl,{headers,redirect:'manual'})
+      assert.equal(preview.status,200)
+      assert.equal(preview.headers.get('set-cookie'),null)
+      assert.equal(preview.headers.get('location'),null)
+      assert.match(preview.headers.get('content-type'),/^text\/html/)
+      assert.match(await preview.text(),/继续前往微信/)
+    }
+    assert.deepEqual(await (await signed(client,'progress',{state:attempt.state})).json(),{status:'PENDING',opened:false})
+    const foreign=await fetch(launchUrl,{method:'POST',headers:{'sec-fetch-site':'cross-site'},redirect:'manual'})
+    assert.equal(foreign.status,403)
+    assert.equal(foreign.headers.get('set-cookie'),null)
+    const opened=await fetch(launchUrl,{method:'POST',redirect:'manual'})
+    assert.equal(opened.status,303)
     const wxPage=new URL(opened.headers.get('location'))
     assert.equal(wxPage.origin,'https://mp.weixin.qq.com')
     assert.equal(wxPage.searchParams.get('auth_type'),'1')
-    const browserCookie=opened.headers.get('set-cookie').split(';')[0]
+    const setCookie=opened.headers.get('set-cookie')
+    assert.match(setCookie,/Path=\/api\/wechat\/open-platform\//)
+    assert.match(setCookie,/HttpOnly; Secure; SameSite=Lax/)
+    const browserCookie=setCookie.split(';')[0]
+    assert.deepEqual(await (await signed(client,'progress',{state:attempt.state})).json(),{status:'PENDING',opened:true})
+    const other=await fetch(launchUrl,{method:'POST',redirect:'manual'})
+    assert.equal(other.status,409)
+    assert.match(other.headers.get('content-type'),/^text\/html/)
+    assert.match(await other.text(),/原浏览器继续/)
+    const refresh=await fetch(launchUrl,{headers:{cookie:browserCookie},redirect:'manual'})
+    assert.equal(refresh.status,200)
+    const same=await fetch(launchUrl,{method:'POST',headers:{cookie:browserCookie},redirect:'manual'})
+    assert.equal(same.status,303)
+    assert.equal(same.headers.get('location'),opened.headers.get('location'))
     const path=new URL(wxPage.searchParams.get('redirect_uri')).pathname+'?'+new URLSearchParams({auth_code:'queryauthcode@@@fixture_01'})
-    return { attempt,browserCookie,path }
+    return { attempt,browserCookie,path,launchUrl }
   }
-  const first=await launch(a)
+  let enter, release
+  const entered=new Promise(resolve=>{enter=resolve})
+  preauthGate={enter,release:new Promise(resolve=>{release=resolve})}
+  const pending=signed(a,'start')
+  await Promise.race([entered, pending.then(()=>assert.fail('preauth gate was not reached'))])
+  try {
+    assert.equal((await signed(a,'start')).status,429)
+    assert.equal(calls.filter(action=>action==='api_create_preauthcode').length,1)
+  } finally { release() }
+  const first=await launch(a,pending)
   assert.equal((await signed(b,'progress',{state:first.attempt.state})).status,404)
   assert.equal((await fetch(base+first.path)).status,403)
   assert.equal((await fetch(base+first.path,{headers:{cookie:first.browserCookie}})).status,200)
-  assert.equal((await fetch(base+first.path,{headers:{cookie:first.browserCookie}})).status,403)
+  const repeated=await fetch(base+first.path,{headers:{cookie:first.browserCookie}})
+  assert.equal(repeated.status,403)
+  assert.match(repeated.headers.get('content-type'),/^text\/html/)
+  assert.equal(calls.filter(action=>action==='api_query_auth').length,1)
   const status=await signed(a,'progress',{state:first.attempt.state})
   assert.deepEqual(await status.json(),{status:'AUTHORIZED',account:{appId:authorizer,name:'测试号'}})
   // The unsigned path can be changed by a caller; bind it to the
@@ -171,6 +215,9 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.equal(await (await postMessage(authorizer,message)).text(),'success')
   assert.equal(wx.settings().messageReceivedAt,null)
   timer += 61*60000
+  const expired=await fetch(second.launchUrl,{headers:{cookie:second.browserCookie},redirect:'manual'})
+  assert.equal(expired.status,410)
+  assert.match(await expired.text(),/从客户后台重新发起/)
   assert.equal(wx.status().ready,false)
   assert.equal((await (await fetch(base+configRoute,{headers:{cookie}})).json()).ready,false)
 })
