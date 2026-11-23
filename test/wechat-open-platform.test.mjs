@@ -70,9 +70,19 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
     return {id, project:project.id, secret:sms.rotateCredential(id,'test').secret, license:store.management.identity(id,'test')}
   }
   const a=fixture('client-a'), b=fixture('client-b')
+  const bindingCode='fixture-code@+&', bindingId='fixture_openid_01'
+  let bindingResponse
   let timer=Date.now(), calls=[], preauthGate
   const wx=new WechatOpenPlatform(store,sms.masterKey,{origin,clock:()=>timer,fetcher:async (url,req)=>{
     const action=url.pathname.split('/').at(-1)
+    if (url.pathname==='/sns/oauth2/component/access_token') {
+      calls.push('binding-exchange')
+      assert.equal(url.origin,'https://api.weixin.qq.com')
+      assert.equal(req.method,'GET');assert.equal(req.redirect,'error');assert.ok(req.signal)
+      assert.deepEqual(Object.fromEntries(url.searchParams),{appid:authorizer,code:bindingCode,
+        grant_type:'authorization_code',component_appid:appId,component_access_token:'test-component-token'})
+      return bindingResponse()
+    }
     const body=JSON.parse(req.body)
     calls.push(action)
     assert.equal(url.hostname,'api.weixin.qq.com')
@@ -227,6 +237,59 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.equal(store.db.prepare("SELECT last_received_at FROM wechat_open_message_routes WHERE app_id=?").get(secondAuthorizer).last_received_at,0)
   assert.equal((await (await fetch(base+configRoute,{headers:{cookie}})).text()).includes('test-visible-only-in-transport'),false)
 
+  await t.test('binding gateway checks signature, license, account and code before contacting provider',async()=>{
+    const before=calls.length
+    for(const action of ['binding-component','binding-openid']){
+      const body={appId:authorizer,code:bindingCode}
+      assert.equal((await send('/api/client/wechat-open/'+action,body)).status,401)
+      assert.equal((await signed(a,action,body,b.license)).status,403)
+      assert.equal((await signed(b,action,body)).status,403)
+      assert.equal((await signed(a,action,{...body,appId:secondAuthorizer})).status,403)
+      assert.equal((await signed(a,action,{...body,appId:[authorizer]})).status,400)
+    }
+    for(const code of [null,[],{},'', 'a'.repeat(257),'one two'])
+      assert.equal((await signed(a,'binding-openid',{appId:authorizer,code})).status,400)
+    const component=await signed(a,'binding-component',{appId:authorizer})
+    assert.equal(component.status,200)
+    assert.deepEqual(await component.json(),{componentAppId:appId})
+    assert.equal(calls.length,before)
+  })
+  await t.test('binding code exchange returns only account-bound openid and does not replay a signed request',async()=>{
+    bindingResponse=()=>Response.json({openid:bindingId,access_token:'fixture-oauth-token',refresh_token:'fixture-refresh-token',unionid:'fixture-unionid'})
+    const exchange={appId:authorizer,code:bindingCode}, nonce=randomUUID()
+    const before=calls.length
+    const response=await signed(a,'binding-openid',exchange,a.license,nonce)
+    assert.equal(response.status,200)
+    assert.equal(response.headers.get('cache-control'),'no-store')
+    assert.deepEqual(await response.json(),{appId:authorizer,openid:bindingId})
+    assert.equal((await signed(a,'binding-openid',exchange,a.license,nonce)).status,401)
+    assert.deepEqual(calls.slice(before),['binding-exchange'])
+  })
+  await t.test('binding errors are redacted and a revoked account cannot receive an in-flight result',async()=>{
+    const exchange=()=>signed(a,'binding-openid',{appId:authorizer,code:bindingCode})
+    for(const reply of [
+      ()=>Response.json({errcode:40029,errmsg:'fixture-oauth-token '+bindingCode}),
+      ()=>Response.json({openid:'bad!'}),()=>Response.json({appid:secondAuthorizer,openid:bindingId}),
+      ()=>new Response('fixture-oauth-token',{status:503}),()=>{throw Error('fixture-oauth-token '+bindingCode)}
+    ]){
+      bindingResponse=reply
+      const response=await exchange();assert.equal(response.status,502)
+      const message=await response.text()
+      for(const secret of [bindingCode,bindingId,'test-component-token','fixture-oauth-token']) assert.ok(!message.includes(secret))
+    }
+    bindingResponse=()=>{
+      store.db.prepare("UPDATE wechat_open_accounts SET status='REVOKED' WHERE app_id=?").run(authorizer)
+      return Response.json({openid:bindingId})
+    }
+    try {
+      assert.equal((await exchange()).status,403)
+      const before=calls.length
+      assert.equal((await signed(a,'binding-component',{appId:authorizer})).status,403)
+      assert.equal((await exchange()).status,403)
+      assert.equal(calls.length,before)
+    } finally { store.db.prepare("UPDATE wechat_open_accounts SET status='ACTIVE' WHERE app_id=?").run(authorizer) }
+  })
+
   const rulesApi = (client, fields={}, target=authorizer) => signed(client,'reply-rules',{appId:target,...fields})
   const getRules = async (client=a,target=authorizer) => {
     const response = await rulesApi(client,{},target)
@@ -313,6 +376,10 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.equal((await fetch(base+second.path,{headers:{cookie:second.browserCookie}})).status,409)
   store.db.prepare("UPDATE projects SET status='PAUSED' WHERE id=?").run(a.project)
   assert.equal((await signed(a,'token',{appId:authorizer})).status,403)
+  const pausedCalls=calls.length
+  for(const action of ['binding-component','binding-openid'])
+    assert.equal((await signed(a,action,{appId:authorizer,code:bindingCode})).status,403)
+  assert.equal(calls.length,pausedCalls)
   assert.equal((await rulesApi(a)).status,403)
   assert.equal((await postMessage(authorizer,replyEvent(txt('13','paused')))).status,403)
   store.db.prepare("UPDATE projects SET status='ACTIVE' WHERE id=?").run(a.project)

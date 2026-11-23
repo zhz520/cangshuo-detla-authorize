@@ -447,6 +447,47 @@ export class WechatOpenPlatform {
       .get(row.authorizer_id,instanceId)
     return account ? { status:'AUTHORIZED',account } : { status:'FAILED' }
   }
+  bindingAccount(instanceId, appId) {
+    if (typeof appId !== 'string' || !idPattern.test(appId)) fail('公众号参数无效')
+    this.assertEntitled(instanceId)
+    const config = this.row()
+    if (!config?.enabled || !this.key) fail('微信开放平台未启用',503)
+    const account = this.db.prepare("SELECT event_time FROM wechat_open_accounts WHERE app_id=? AND instance_id=? AND component_id=? AND status='ACTIVE'")
+      .get(appId,instanceId,config.app_id)
+    if (!account) fail('公众号未授权给当前实例或授权已解除',403)
+    return { componentAppId:config.app_id, revision:config.revision, authorizedAt:account.event_time }
+  }
+  bindingComponent(instanceId, appId) {
+    const {componentAppId} = this.bindingAccount(instanceId,appId)
+    return { componentAppId }
+  }
+  async bindingOpenid(instanceId, appId, code) {
+    const account = this.bindingAccount(instanceId,appId)
+    if (typeof code !== 'string' || !/^[!-~]{1,256}$/.test(code)) fail('绑定授权码无效')
+    const recheck = () => {
+      const current = this.bindingAccount(instanceId,appId)
+      if (current.revision !== account.revision || current.authorizedAt !== account.authorizedAt) fail('公众号授权已变化，请重新绑定',409)
+    }
+    const token = await this.component(this.config())
+    recheck()
+    const url = new URL('https://api.weixin.qq.com/sns/oauth2/component/access_token')
+    url.search = new URLSearchParams({appid:appId,code,grant_type:'authorization_code',component_appid:account.componentAppId,component_access_token:token})
+    // One-shot code: no automatic retry, redirect, URL logging or OAuth token persistence.
+    let data
+    try {
+      const response = await this.fetcher(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(6500)})
+      if (!response.ok) throw Error()
+      data = await response.json()
+    } catch { fail('微信网页授权服务暂时不可用，请重新绑定',502) }
+    if (data?.errcode && Number(data.errcode) !== 0) {
+      if ([40001,40014,42001].includes(Number(data.errcode)) && this.componentCache?.token === token) this.componentCache = null
+      fail('微信未接受本次网页授权，请重新绑定',502)
+    }
+    if (typeof data?.openid !== 'string' || !/^[A-Za-z0-9_-]{10,128}$/.test(data.openid) ||
+        (Object.hasOwn(data,'appid') && data.appid !== appId)) fail('微信未返回有效的公众号用户标识',502)
+    recheck()
+    return { appId, openid:data.openid }
+  }
   async accessToken(instanceId,appId) {
     if (!idPattern.test(appId || '')) fail('公众号参数无效')
     const config = this.config()

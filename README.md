@@ -20,6 +20,8 @@ Nginx 可在授权中心站点引用 [微信开放平台反代片段](deploy/wec
 
 收到微信票据后，有有效公众号权益及授权中心网关凭据的客户管理员可在客户后台扫码接入多个公众号。消息回调先验签、解密并核对公众号原始 ID 和实例权益，再按该公众号的规则返回加密的被动文本回复。授权中心不存储入站正文、不转发到客服。若账号在上一版本已扫码，重新扫码可补齐归属校验所需的公众号原始 ID；不会替换已有直连登录或通知发件号。「公众号模板」提供 19 套默认文案例及字段建议，与被动回复无关。
 
+绑定收件人时，客户实例通过既有签名 POST 网关调用 `/api/client/wechat-open/binding-component`（业务字段 `{appId}` → `{componentAppId}`）和 `/api/client/wechat-open/binding-openid`（`{appId,code}` → `{appId,openid}`）。两个请求均须携带原实例 license 并参与签名，只允许操作本实例已授权、当前平台下的有效公众号。授权中心使用自己的 component access token 为指定公众号换取 OpenID；不向实例返回 OAuth 凭据，不记录授权码、换码 URL 或 OpenID。
+
 公众号标准库选用信息由授权中心维护。运营在「公众号模板 → 自定义方案 / 编辑」录入微信标准库短编号及按选用顺序排列的关键词，不录入公众号实际发送用的模板 ID。管理 API（POST/PUT/GET `/api/wechat-template-schemes`，PUT 路径另带方案 ID）和已签名项目载荷 `wechatTemplates.schemes[]` 使用相同字段：
 
 - `templateIdShort`：字符串，空串表示未配置；非空时限 1–128 位 ASCII 字母、数字、下划线或短横线。

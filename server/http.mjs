@@ -219,6 +219,8 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         if (route === '/api/client/wechat-open/status') return json(wechat.status())
         if (route === '/api/client/wechat-open/start') return json(await wechat.start(caller))
         if (route === '/api/client/wechat-open/progress') return json(wechat.progress(caller,body.state))
+        if (route === '/api/client/wechat-open/binding-component') return json(wechat.bindingComponent(caller,body.appId))
+        if (route === '/api/client/wechat-open/binding-openid') return json(await wechat.bindingOpenid(caller,body.appId,body.code))
         if (route === '/api/client/wechat-open/token') return json(await wechat.accessToken(caller,body.appId))
         if (route === '/api/client/wechat-open/reply-rules') return json(wechat.replyRules(caller,body))
         fail('公众号接入接口不存在',404)
