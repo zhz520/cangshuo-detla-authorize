@@ -4,6 +4,7 @@ import { isIP } from 'node:net'
 import path from 'node:path'
 import { fail, identifier, integer, text, timestamp, compareVersions } from './store.mjs'
 import { ensureIdentityPackagePaymentOpenid } from './migrations/identity-package-payment-openid.mjs'
+import { defaultWechatTemplateRows } from './wechat-template-defaults.mjs'
 
 export const DEFAULT_PRODUCT = 'detla'
 export const stamp = () => new Date().toISOString()
@@ -169,17 +170,27 @@ export class Management {
     return {products,projects,releases,instances,wechatTemplateSchemes:this.wechatTemplateSchemes(),paymentProviders:this.paymentProviders(),mailSettings:this.mailSettings(),mailQueue:this.db.prepare('SELECT id,project_id,event,recipient,subject,status,attempts,next_attempt_at,last_error,created_at,sent_at FROM mail_queue ORDER BY created_at DESC LIMIT 200').all()}
   }
   wechatTemplateSchemes(productId = null) {
-    const rows = productId
-      ? this.db.prepare('SELECT * FROM wechat_template_schemes WHERE product_id=? ORDER BY role,scenario').all(productId)
-      : this.db.prepare('SELECT s.*,p.name AS product_name FROM wechat_template_schemes s JOIN products p ON p.id=s.product_id ORDER BY s.product_id,s.role,s.scenario').all()
-    return rows.map(row => ({...row,fields:JSON.parse(row.fields||'{}'),miniprogram:JSON.parse(row.miniprogram||'{}')}))
+    const select = 'SELECT s.*,p.name AS product_name FROM wechat_template_schemes s JOIN products p ON p.id=s.product_id'
+    const stored = productId ? this.db.prepare(select+' WHERE s.product_id=?').all(productId) : this.db.prepare(select).all()
+    const rows = stored.map(row => ({...row,source:'CUSTOM',fields:JSON.parse(row.fields||'{}'),miniprogram:JSON.parse(row.miniprogram||'{}')}))
+    if (!productId || productId === DEFAULT_PRODUCT) {
+      const product = this.db.prepare('SELECT id,name FROM products WHERE id=?').get(DEFAULT_PRODUCT)
+      // Resolve precedence before filtering to ACTIVE. Drafts and explicit stops both shadow the default.
+      const overridden = new Set(stored.filter(row=>row.product_id===DEFAULT_PRODUCT).map(row=>row.role+':'+row.scenario))
+      rows.push(...defaultWechatTemplateRows(product).filter(row=>!overridden.has(row.role+':'+row.scenario)))
+    }
+    return rows.sort((a,b)=>a.product_id.localeCompare(b.product_id)||a.role.localeCompare(b.role)||a.scenario.localeCompare(b.scenario))
   }
   wechatTemplateScheme(id) {
     const row=this.db.prepare('SELECT * FROM wechat_template_schemes WHERE id=?').get(id)
-    return row?{...row,fields:JSON.parse(row.fields||'{}'),miniprogram:JSON.parse(row.miniprogram||'{}')}:null
+    return row?{...row,source:'CUSTOM',fields:JSON.parse(row.fields||'{}'),miniprogram:JSON.parse(row.miniprogram||'{}')}:null
   }
   clientWechatTemplates(productId) {
-    return {version:1,schemes:this.wechatTemplateSchemes(productId).filter(row=>row.status==='ACTIVE').map(row=>({id:row.id,role:row.role,scenario:row.scenario,name:row.name,templateHint:row.template_hint,fields:row.fields,url:row.url,miniprogram:row.miniprogram,version:row.version}))}
+    return {version:1,schemes:this.wechatTemplateSchemes(productId).filter(row=>row.status==='ACTIVE').map(row=>({
+      id:row.id,role:row.role,scenario:row.scenario,name:row.name,templateHint:row.template_hint,fields:row.fields,
+      url:row.url,miniprogram:row.miniprogram,version:row.version,source:row.source,
+      ...(row.source==='DEFAULT'?{example:row.example,fieldSuggestions:row.fieldSuggestions}:{})
+    }))}
   }
   saveWechatTemplateScheme(body, actor, id = null) {
     const productId = identifier(body.productId || DEFAULT_PRODUCT, '软件编号')
@@ -191,7 +202,9 @@ export class Management {
     const name = text(body.name, '模板方案名称', 80)
     const templateHint = String(body.templateHint || '').trim()
     if (templateHint.length > 160) fail('微信模板标题提示最多 160 字符')
-    const fields = this.wechatTemplateFields(body.fields)
+    const status = String(body.status || 'DRAFT').toUpperCase()
+    if (!['DRAFT','ACTIVE','DISABLED'].includes(status)) fail('模板方案状态不正确')
+    const fields = this.wechatTemplateFields(body.fields ?? {}, status === 'DISABLED')
     const url = String(body.url || '').trim()
     if (url) this.wechatTemplateUrl(url)
     let miniprogram = body.miniprogram && typeof body.miniprogram === 'object' && !Array.isArray(body.miniprogram) ? body.miniprogram : {}
@@ -200,11 +213,11 @@ export class Management {
       if (!/^[A-Za-z0-9_-]{2,64}$/.test(miniAppId) || !miniPagepath || miniPagepath.length > 200) fail('小程序 AppID 和页面路径需要同时填写且格式正确')
       miniprogram = {appid:miniAppId,pagepath:miniPagepath}
     } else miniprogram = {}
-    const status = String(body.status || 'DRAFT').toUpperCase()
-    if (!['DRAFT','ACTIVE'].includes(status)) fail('模板方案状态不正确')
     return this.store.transaction(() => {
       const current = id ? this.db.prepare('SELECT * FROM wechat_template_schemes WHERE id=?').get(id) : null
       if (id && !current) fail('模板方案不存在',404)
+      if (current && (current.product_id!==productId || current.role!==role || current.scenario!==scenario))
+        fail('已保存方案不能更改软件、角色或场景，请新建方案',409)
       const duplicate = this.db.prepare('SELECT id FROM wechat_template_schemes WHERE product_id=? AND role=? AND scenario=? AND id<>?').get(productId,role,scenario,id||'')
       if (duplicate) fail('该软件、角色和场景已经有模板方案',409)
       const nextId = id || randomUUID(), version = current ? current.version + 1 : 1
@@ -224,10 +237,10 @@ export class Management {
       return {id}
     })
   }
-  wechatTemplateFields(value) {
+  wechatTemplateFields(value, allowEmpty = false) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('请配置模板字段映射')
     const entries = Object.entries(value)
-    if (!entries.length || entries.length > 20) fail('模板字段映射须为 1 至 20 项')
+    if ((!entries.length && !allowEmpty) || entries.length > 20) fail('模板字段映射须为 1 至 20 项')
     const result = {}, prefixes = ['thing','character_string','time','amount','phone_number','car_number','const']
     for (const [rawKey, rawSource] of entries) {
       const key = String(rawKey || '').trim(), source = String(rawSource || '').trim()

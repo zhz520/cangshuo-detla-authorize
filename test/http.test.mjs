@@ -12,14 +12,22 @@ test('operations HTTP routes support a complete isolated customer/project/licens
  async function call(route,method='GET',body,expected=200){const response=await fetch(base+route,{method,headers:{Cookie:cookie,'X-CSRF-Token':csrf,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});const result=await response.json();assert.equal(response.status,expected,method+' '+route+': '+JSON.stringify(result));checked.push(method+' '+route);return {result,response}}
  try{
   await call('/health');await call('/api/session');await call('/api/data','GET',undefined,401)
+  await call('/api/wechat-template-schemes','GET',undefined,401)
   const login=await call('/api/login','POST',{username:'owner',password:'HTTP-test-only-password-2026'});cookie=login.response.headers.get('set-cookie').split(';')[0];csrf=login.result.csrf
   await call('/api/data');await call('/api/public-key')
+  const selectNewOrder=rows=>rows.find(row=>row.role==='ADMIN'&&row.scenario==='new_order')
+  const defaultScheme=selectNewOrder((await call('/api/wechat-template-schemes?productId=detla')).result)
+  assert.equal(defaultScheme.source,'DEFAULT')
+  assert(defaultScheme.example&&defaultScheme.fieldSuggestions.length)
+  assert.deepEqual(defaultScheme.fields,{})
   const scheme=(await call('/api/wechat-template-schemes','POST',{productId:'detla',role:'ADMIN',scenario:'new_order',name:'管理员 · 新订单',templateHint:'新订单待处理',fields:{thing1:'message'},status:'ACTIVE'},201)).result
   const schemes=(await call('/api/wechat-template-schemes?productId=detla')).result
   assert.equal(schemes.find(row=>row.id===scheme.id).fields.thing1,'message')
+  assert.equal(selectNewOrder(schemes).source,'CUSTOM')
+  assert(!schemes.some(row=>row.id===defaultScheme.id))
   await call('/api/wechat-template-schemes/'+scheme.id,'PUT',{productId:'detla',role:'ADMIN',scenario:'new_order',name:'管理员 · 新订单',fields:{thing1:'message',amount2:'amount'},status:'ACTIVE'})
   await call('/api/wechat-template-schemes/'+scheme.id,'DELETE')
-  assert.equal((await call('/api/wechat-template-schemes')).result.length,0)
+  assert.deepEqual(selectNewOrder((await call('/api/wechat-template-schemes')).result),defaultScheme)
   await call('/api/customers','POST',{id:'http-customer',name:'接口测试'},201)
   await call('/api/customers/http-customer','PUT',{name:'更新名称',note:'隔离测试',status:'ACTIVE'})
   await call('/api/products','POST',{id:'other',name:'其他网站',kind:'WEB'},201)

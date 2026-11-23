@@ -1,0 +1,315 @@
+import { createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { fail } from './store.mjs'
+import { open, seal } from './sms.mjs'
+
+const idPattern = /^wx[a-zA-Z0-9]{16}$/
+const statePattern = /^[A-Za-z0-9_-]{43}$/
+const hash = value => createHash('sha256').update(value).digest('hex')
+const expires = (now, seconds) => now + Math.max(0, Number(seconds) - 120) * 1000
+const eventPath = '/api/wechat/open-platform/events'
+const callbackPath = '/api/wechat/open-platform/complete'
+const launchPath = '/api/wechat/open-platform/launch'
+const feature = 'official_wechat_notifications'
+
+// We only read these scalar provider fields; reject declarations and never
+// resolve entities or parse user-authored structures.
+function xmlField(xml, name) {
+  if (typeof xml !== 'string' || /<!\s*(?:DOCTYPE|ENTITY)/i.test(xml)) fail('微信事件格式无效', 400)
+  const matches = [...xml.matchAll(new RegExp('<' + name + '>\\s*(?:<!\\[CDATA\\[([^]*?)\\]\\]>|([^<]*?))\\s*</' + name + '>', 'g'))]
+  if (matches.length > 1) fail('微信事件字段重复', 400)
+  return matches.length ? (matches[0][1] ?? matches[0][2]).trim() : ''
+}
+
+export function decryptOpenPlatformEvent(xml, query, config, at = Date.now()) {
+  const encrypted = xmlField(xml, 'Encrypt')
+  const timestamp = query.get('timestamp') || '', nonce = query.get('nonce') || ''
+  const signature = query.get('msg_signature') || ''
+  if (!/^\d{10}$/.test(timestamp) || Math.abs(at / 1000 - Number(timestamp)) > 600 ||
+      !/^[\w-]{1,80}$/.test(nonce) || !/^[a-f0-9]{40}$/.test(signature) || !/^[A-Za-z0-9+/]+={0,2}$/.test(encrypted))
+    fail('微信事件签名无效', 403)
+  const expected = createHash('sha1').update([config.token, timestamp, nonce, encrypted].sort().join('')).digest()
+  if (!timingSafeEqual(expected, Buffer.from(signature, 'hex'))) fail('微信事件签名无效', 403)
+  try {
+    const key = Buffer.from(config.aesKey + '=', 'base64')
+    const decipher = createDecipheriv('aes-256-cbc', key, key.subarray(0, 16))
+    decipher.setAutoPadding(false)
+    const raw = Buffer.concat([decipher.update(Buffer.from(encrypted, 'base64')), decipher.final()])
+    const pad = raw.at(-1)
+    if (!pad || pad > 32 || raw.length < 20 + pad || !raw.subarray(-pad).every(byte => byte === pad)) throw Error()
+    const end = 20 + raw.readUInt32BE(16)
+    if (end >= raw.length - pad || raw.subarray(end, raw.length - pad).toString() !== config.appId) throw Error()
+    return new TextDecoder('utf-8', { fatal:true }).decode(raw.subarray(20, end))
+  } catch { fail('微信事件解密失败', 403) }
+}
+
+export class WechatOpenPlatform {
+  constructor(store, key, { fetcher = fetch, clock = Date.now, origin = process.env.AUTHORITY_PUBLIC_URL } = {}) {
+    this.store = store
+    this.db = store.db
+    this.key = key
+    this.fetcher = fetcher
+    this.now = clock
+    try {
+      const url = new URL(origin)
+      if (url.protocol === 'https:' && url.href === url.origin + '/') this.origin = url.origin
+    } catch { /* Never derive credential callbacks from request headers. */ }
+    this.inflight = new Map()
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS wechat_open_component (
+        id INTEGER PRIMARY KEY CHECK(id=1), app_id TEXT NOT NULL,
+        secret_cipher TEXT NOT NULL, token_cipher TEXT NOT NULL, aes_cipher TEXT NOT NULL,
+        enabled INTEGER NOT NULL, ticket_cipher TEXT, ticket_time INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS wechat_open_attempts (
+        id TEXT PRIMARY KEY, instance_id TEXT NOT NULL REFERENCES instances(id), revision INTEGER NOT NULL,
+        pre_code_cipher TEXT NOT NULL, browser_hash TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, authorizer_id TEXT
+      );
+      CREATE INDEX IF NOT EXISTS wechat_open_attempt_expiry ON wechat_open_attempts(expires_at);
+      CREATE TABLE IF NOT EXISTS wechat_open_accounts (
+        app_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL REFERENCES instances(id), component_id TEXT NOT NULL,
+        name TEXT NOT NULL, status TEXT NOT NULL, refresh_cipher TEXT NOT NULL, event_time INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS wechat_open_revocations (app_id TEXT PRIMARY KEY, event_time INTEGER NOT NULL);
+    `)
+  }
+
+  row() { return this.db.prepare('SELECT * FROM wechat_open_component WHERE id=1').get() }
+  settings() {
+    const row = this.row()
+    return { enabled: row?.enabled === 1, appId: row?.app_id || '', secretSaved: Boolean(row?.secret_cipher),
+      tokenSaved: Boolean(row?.token_cipher), aesKeySaved: Boolean(row?.aes_cipher), ticketReceivedAt: row?.ticket_time ? new Date(row.ticket_time * 1000).toISOString() : null,
+      originConfigured: Boolean(this.origin), callbackUrl: this.origin ? this.origin + eventPath : '',
+      authorizationDomain: this.origin ? new URL(this.origin).hostname : '', ...this.status() }
+  }
+  save(body, actor) {
+    if (!this.key) fail('授权中心加密密钥未配置', 503)
+    const old = this.row(), appId = String(body.appId || '').trim()
+    if (!idPattern.test(appId) || typeof body.enabled !== 'boolean') fail('请填写正确的第三方平台 AppID 和启用状态')
+    const same = old?.app_id === appId
+    if (old && !same && this.db.prepare('SELECT 1 FROM wechat_open_accounts LIMIT 1').get())
+      fail('已有公众号授权，不能直接更换第三方平台 AppID', 409)
+    const value = (field, existing, pattern) => {
+      const next = body[field]
+      if ((next === '' || next == null) && same && existing) return existing
+      if (typeof next !== 'string' || !pattern.test(next)) fail('请填写有效的平台 AppSecret、Token 和 EncodingAESKey')
+      return seal(next, this.key)
+    }
+    const secret = value('appSecret', old?.secret_cipher, /^[\w-]{16,128}$/)
+    const token = value('token', old?.token_cipher, /^[A-Za-z0-9]{3,32}$/)
+    const aes = value('aesKey', old?.aes_cipher, /^[A-Za-z0-9+/]{43}$/)
+    if (body.enabled && !this.origin) fail('请先配置授权中心公网 HTTPS Origin', 409)
+    const fingerprintChanged = !same || token !== old?.token_cipher || aes !== old?.aes_cipher
+    const changed = fingerprintChanged || secret !== old?.secret_cipher || Number(body.enabled) !== old?.enabled
+    this.store.transaction(() => {
+      this.db.prepare(`INSERT INTO wechat_open_component VALUES(1,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET app_id=excluded.app_id,secret_cipher=excluded.secret_cipher,
+        token_cipher=excluded.token_cipher,aes_cipher=excluded.aes_cipher,enabled=excluded.enabled,
+        ticket_cipher=excluded.ticket_cipher,ticket_time=excluded.ticket_time,revision=excluded.revision`)
+        .run(appId, secret, token, aes, Number(body.enabled), fingerprintChanged ? null : old.ticket_cipher,
+          fingerprintChanged ? 0 : old.ticket_time, (old?.revision || 0) + Number(changed))
+      this.store.audit(actor, 'SAVE_WECHAT_OPEN_PLATFORM', appId, { enabled: body.enabled })
+    })
+    if (changed) { this.componentCache = null; this.accountCache?.clear() }
+    return this.settings()
+  }
+  status() {
+    const row = this.row()
+    const fresh = Boolean(row?.ticket_cipher && row.ticket_time * 1000 > this.now() - 60 * 60 * 1000)
+    return { ready: Boolean(row?.enabled && fresh && this.key && this.origin),
+      reason: !row?.enabled ? '授权中心尚未启用微信开放平台'
+        : !fresh ? '授权中心正在等待微信推送新验证票据'
+          : !this.origin || !this.key ? '授权中心开放平台环境未就绪' : '' }
+  }
+  config() {
+    const row = this.row()
+    if (!row || !this.key) fail('微信开放平台未配置', 503)
+    return { ...row, appId:row.app_id, token:open(row.token_cipher, this.key), aesKey:open(row.aes_cipher, this.key) }
+  }
+  handleEvent(raw, query) {
+    const config = this.config()
+    const xml = decryptOpenPlatformEvent(raw, query, config, this.now())
+    if (xmlField(xml, 'AppId') !== config.appId) fail('微信事件平台不匹配', 403)
+    const at = Number(xmlField(xml, 'CreateTime'))
+    if (!Number.isSafeInteger(at) || at <= 0 || at > this.now() / 1000 + 600) fail('微信事件时间无效')
+    switch (xmlField(xml, 'InfoType')) {
+      case 'component_verify_ticket': {
+        const ticket = xmlField(xml, 'ComponentVerifyTicket')
+        if (!ticket || ticket.length > 1024) fail('微信票据无效')
+        this.db.prepare('UPDATE wechat_open_component SET ticket_cipher=?,ticket_time=? WHERE id=1 AND revision=? AND ticket_time<?')
+          .run(seal(ticket, this.key), at, config.revision, at)
+        break
+      }
+      case 'unauthorized': {
+        const appId = xmlField(xml, 'AuthorizerAppid')
+        if (!idPattern.test(appId)) fail('微信事件公众号无效')
+        this.store.transaction(() => {
+          this.db.prepare(`INSERT INTO wechat_open_revocations VALUES(?,?) ON CONFLICT(app_id)
+            DO UPDATE SET event_time=MAX(event_time,excluded.event_time)`).run(appId, at)
+          const revoked = this.db.prepare(`UPDATE wechat_open_accounts SET status='REVOKED',refresh_cipher='',event_time=?
+            WHERE component_id=? AND app_id=? AND event_time<=? AND status='ACTIVE'`).run(at, config.appId, appId, at)
+          if (revoked.changes) this.store.audit('wechat', 'REVOKE_WECHAT_OPEN_ACCOUNT', appId)
+        })
+        this.accountCache?.delete(appId)
+        break
+      }
+    }
+    return 'success'
+  }
+
+  assertEntitled(instanceId) {
+    const row = this.db.prepare(`SELECT c.status AS customer_status,p.status AS project_status,p.product_id
+      FROM instances i JOIN projects p ON p.id=i.project_id JOIN customers c ON c.id=i.customer_id WHERE i.id=?`).get(instanceId)
+    if (row?.customer_status !== 'ACTIVE' || row.project_status !== 'ACTIVE' || row.product_id !== 'detla' ||
+        !this.store.activeEntitlements(instanceId,this.now()).some(item => item.module_id === feature))
+      fail('当前实例未开通公众号运营权益', 403)
+  }
+  verifyClient(instanceId, body) {
+    if (this.store.verifyClientLicense(body.license).instance.id !== instanceId) fail('公众号请求实例不匹配', 403)
+    this.assertEntitled(instanceId)
+  }
+  async wx(path, body, token = '') {
+    const url = new URL('https://api.weixin.qq.com/cgi-bin/component/' + path)
+    if (token) url.searchParams.set('component_access_token', token)
+    try {
+      const response = await this.fetcher(url, { method:'POST', redirect:'error', signal:AbortSignal.timeout(6500),
+        headers:{'content-type':'application/json'}, body:JSON.stringify(body) })
+      if (!response.ok) throw Error()
+      const data = await response.json()
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error()
+      if (data.errcode) {
+        if ([40001,40014,42001].includes(data.errcode)) this.componentCache = null
+        fail('微信接口拒绝请求，请核对平台配置和权限（' + (Number(data.errcode) || '未知') + '）', 502)
+      }
+      return data
+    } catch (error) {
+      if (error.status === 502) throw error
+      fail('微信开放平台暂时不可用，请稍后重试', 502)
+    }
+  }
+  async once(key, run) {
+    if (this.inflight.has(key)) return this.inflight.get(key)
+    const promise = run()
+    this.inflight.set(key, promise)
+    try { return await promise } finally { this.inflight.delete(key) }
+  }
+  async component(config) {
+    if (!config.enabled || !this.origin) fail(this.status().reason || '微信开放平台尚未就绪', 503)
+    const cache = this.componentCache
+    if (cache?.revision === config.revision && cache.until > this.now()) return cache.token
+    if (!this.status().ready) fail(this.status().reason,503)
+    return this.once('component:' + config.revision, async () => {
+      const result = await this.wx('api_component_token', { component_appid:config.appId,
+        component_appsecret:open(config.secret_cipher,this.key), component_verify_ticket:open(config.ticket_cipher,this.key) })
+      if (!result.component_access_token) fail('微信未返回平台访问凭据', 502)
+      this.componentCache = { revision:config.revision, token:result.component_access_token, until:expires(this.now(),result.expires_in) }
+      return result.component_access_token
+    })
+  }
+  async start(instanceId) {
+    if (!this.status().ready) fail(this.status().reason, 503)
+    const config = this.config(), now = this.now()
+    this.db.prepare('DELETE FROM wechat_open_attempts WHERE expires_at<=?').run(now)
+    if (this.db.prepare('SELECT COUNT(*) AS n FROM wechat_open_attempts WHERE instance_id=?').get(instanceId).n >= 10)
+      fail('授权请求过多，请使用之前打开的页面或稍后重试', 429)
+    const token = await this.component(config)
+    const result = await this.wx('api_create_preauthcode', { component_appid:config.appId }, token)
+    if (!result.pre_auth_code) fail('微信未返回预授权码', 502)
+    if (this.row()?.revision !== config.revision) fail('平台配置已变化，请重新发起授权', 409)
+    const state = randomBytes(32).toString('base64url')
+    const until = now + Math.min(600, Number(result.expires_in) || 600) * 1000
+    this.db.prepare("INSERT INTO wechat_open_attempts VALUES(?,?,?,?,NULL,'PENDING',?,?,NULL)")
+      .run(state, instanceId, config.revision, seal(result.pre_auth_code,this.key), now, until)
+    return { state, authorizationUrl:this.origin + launchPath + '/' + state, expiresAt:new Date(until).toISOString() }
+  }
+  attempt(state) {
+    if (!statePattern.test(state || '')) fail('授权会话无效', 404)
+    return this.db.prepare('SELECT * FROM wechat_open_attempts WHERE id=?').get(state)
+  }
+  launch(state) {
+    const row = this.attempt(state), config = this.config()
+    if (!row || row.status !== 'PENDING' || row.expires_at <= this.now() || !config.enabled || config.revision !== row.revision)
+      fail('授权会话已失效，请从客户后台重新发起', 410)
+    this.assertEntitled(row.instance_id)
+    const browser = randomBytes(32).toString('base64url')
+    const claim = this.db.prepare('UPDATE wechat_open_attempts SET browser_hash=? WHERE id=? AND browser_hash IS NULL').run(hash(browser),state)
+    if (!claim.changes) fail('授权页面已打开，请返回原窗口，或从客户后台重新发起', 409)
+    const url = new URL('https://mp.weixin.qq.com/cgi-bin/componentloginpage')
+    for (const [key,value] of Object.entries({ component_appid:config.appId, pre_auth_code:open(row.pre_code_cipher,this.key),
+      redirect_uri:this.origin + callbackPath + '/' + state, auth_type:'1' })) url.searchParams.set(key,value)
+    return { url:url.href, browser }
+  }
+  async complete(state, browser, authCode) {
+    const row = this.attempt(state), config = this.config()
+    if (!row || row.status !== 'PENDING' || row.expires_at <= this.now() || !config.enabled || config.revision !== row.revision ||
+        !statePattern.test(browser || '') || hash(browser) !== row.browser_hash) fail('授权会话与当前浏览器不匹配，请重新发起', 403)
+    this.assertEntitled(row.instance_id)
+    const updated = this.db.prepare("UPDATE wechat_open_attempts SET status='PROCESSING' WHERE id=? AND status='PENDING'").run(state)
+    if (!updated.changes) fail('授权会话已使用，请返回客户后台', 409)
+    try {
+      // Treat the code as an opaque provider value; WeChat includes separators such as @.
+      if (typeof authCode !== 'string' || !/^[!-~]{1,1024}$/.test(authCode)) fail('未完成微信授权，请重新扫码')
+      const token = await this.component(config)
+      const { authorization_info: info } = await this.wx('api_query_auth', { component_appid:config.appId, authorization_code:authCode }, token)
+      const appId = info?.authorizer_appid
+      if (!idPattern.test(appId || '') || !info.authorizer_refresh_token) fail('微信未返回公众号授权，请检查授权范围', 502)
+      const meta = await this.wx('api_get_authorizer_info', { component_appid:config.appId, authorizer_appid:appId }, token)
+      if (!meta.authorizer_info || !Object.hasOwn(meta.authorizer_info, 'service_type_info'))
+        fail('仅支持授权微信公众号', 409)
+      const name = String(meta.authorizer_info.nick_name || appId).trim().slice(0, 80) || appId
+      this.assertEntitled(row.instance_id)
+      this.store.transaction(() => {
+        if (this.row()?.revision !== config.revision || row.expires_at <= this.now()) fail('授权会话已失效，请重新发起', 409)
+        const eventTime = Math.floor(this.now() / 1000)
+        const revoked = this.db.prepare('SELECT event_time FROM wechat_open_revocations WHERE app_id=?').get(appId)
+        if (revoked?.event_time >= Math.floor(row.started_at / 1000)) fail('公众号已取消授权，请重新扫码', 409)
+        const existing = this.db.prepare('SELECT instance_id FROM wechat_open_accounts WHERE app_id=?').get(appId)
+        if (existing && existing.instance_id !== row.instance_id) fail('该公众号已登记在其他客户实例，请联系平台运营', 409)
+        this.db.prepare(`INSERT INTO wechat_open_accounts VALUES(?,?,?,?,'ACTIVE',?,?) ON CONFLICT(app_id)
+          DO UPDATE SET name=excluded.name,status='ACTIVE',refresh_cipher=excluded.refresh_cipher,event_time=excluded.event_time`)
+          .run(appId,row.instance_id,config.appId,name,seal(info.authorizer_refresh_token,this.key),eventTime)
+        this.db.prepare("UPDATE wechat_open_attempts SET status='AUTHORIZED',authorizer_id=?,pre_code_cipher='' WHERE id=?").run(appId,state)
+        this.store.audit('client', 'BIND_WECHAT_OPEN_ACCOUNT', appId, { instanceId:row.instance_id })
+      })
+      this.accountCache?.delete(appId)
+    } catch (error) {
+      this.db.prepare("UPDATE wechat_open_attempts SET status='FAILED',pre_code_cipher='' WHERE id=?").run(state)
+      throw error
+    }
+  }
+  progress(instanceId,state) {
+    const row = this.attempt(state)
+    if (!row || row.instance_id !== instanceId) fail('授权会话不存在',404)
+    if (row.expires_at <= this.now() || row.revision !== this.row()?.revision) return { status:'EXPIRED' }
+    if (row.status !== 'AUTHORIZED') return { status:row.status }
+    const account = this.db.prepare("SELECT app_id AS appId,name FROM wechat_open_accounts WHERE app_id=? AND instance_id=? AND status='ACTIVE'")
+      .get(row.authorizer_id,instanceId)
+    return account ? { status:'AUTHORIZED',account } : { status:'FAILED' }
+  }
+  async accessToken(instanceId,appId) {
+    if (!idPattern.test(appId || '')) fail('公众号参数无效')
+    const config = this.config()
+    if (!config.enabled) fail('微信开放平台未启用',503)
+    const find = () => this.db.prepare("SELECT * FROM wechat_open_accounts WHERE app_id=? AND instance_id=? AND component_id=? AND status='ACTIVE'")
+      .get(appId,instanceId,config.appId)
+    const account = find()
+    if (!account) fail('公众号未授权给当前实例或授权已解除',403)
+    this.accountCache ||= new Map()
+    const cached = this.accountCache.get(appId)
+    if (cached?.until > this.now() && cached.revision === config.revision && cached.cipher === account.refresh_cipher)
+      return { accessToken:cached.token }
+    return this.once('authorizer:' + config.revision + ':' + appId, async () => {
+      const token = await this.component(config)
+      const result = await this.wx('api_authorizer_token', { component_appid:config.appId, authorizer_appid:appId,
+        authorizer_refresh_token:open(account.refresh_cipher,this.key) }, token)
+      if (!result.authorizer_access_token || !result.authorizer_refresh_token) fail('微信未返回公众号访问凭据，请重新授权',502)
+      const cipher = seal(result.authorizer_refresh_token, this.key)
+      this.assertEntitled(instanceId)
+      if (this.row()?.revision !== config.revision ||
+          !this.db.prepare("UPDATE wechat_open_accounts SET refresh_cipher=? WHERE app_id=? AND instance_id=? AND status='ACTIVE' AND refresh_cipher=?")
+            .run(cipher,appId,instanceId,account.refresh_cipher).changes) fail('公众号授权已变化，请重试',409)
+      if (this.accountCache.size >= 500) this.accountCache.delete(this.accountCache.keys().next().value)
+      this.accountCache.set(appId,{ cipher, revision:config.revision, token:result.authorizer_access_token, until:expires(this.now(),result.expires_in) })
+      return { accessToken:result.authorizer_access_token }
+    })
+  }
+}

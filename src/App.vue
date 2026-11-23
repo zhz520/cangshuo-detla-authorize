@@ -8,10 +8,33 @@
     </section>
   </main>
   <div v-else class="shell" :class="{ 'is-collapsed': sidebarCollapsed }">
-    <button v-if="menuOpen" class="nav-backdrop" aria-label="关闭菜单" @click="menuOpen=false"/><aside :class="{'is-open':menuOpen}"><div class="brand"><div class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg></div><div class="brand-copy"><strong>沧烁授权中心</strong><small>系统运营工作台</small></div></div><nav class="nav-scroll" aria-label="运营菜单"><section v-for="group in navigationGroups" :key="group.name" class="nav-section" :class="{ 'has-current': group.items.some(item=>item.id===page) }"><div class="nav-label">{{ group.name }}</div><button v-for="item in group.items" :key="item.id" :class="{selected:page===item.id}" :aria-current="page===item.id?'page':undefined" :title="item.name" @click="page=item.id;menuOpen=false"><component :is="item.icon"/><span>{{ item.name }}</span></button></section></nav><div class="aside-quick"><button type="button" :class="{selected:page==='support'}" :aria-current="page==='support'?'page':undefined" title="在线客服" @click="page='support';menuOpen=false"><component :is="supportItem.icon"/><span>在线客服</span></button></div><div class="aside-controls"><button type="button" class="sidebar-collapse" :aria-label="sidebarCollapsed?'展开侧栏':'收起侧栏'" :aria-expanded="!sidebarCollapsed" @click="sidebarCollapsed=!sidebarCollapsed"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg><span>{{ sidebarCollapsed?'展开菜单':'收起菜单' }}</span></button></div></aside>
-    <div class="workspace"><header>
+    <Transition name="nav-fade">
+      <button v-if="menuOpen" type="button" class="nav-backdrop" aria-label="关闭菜单" tabindex="-1" @click="closeMobileNav()"/>
+    </Transition>
+    <aside id="operator-sidebar" :class="{ 'is-open': menuOpen }" :inert="mobileNav && !menuOpen">
+      <div class="brand">
+        <div class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg></div>
+        <div class="brand-copy"><strong>沧烁授权中心</strong></div>
+      </div>
+      <nav class="nav-scroll" aria-label="运营菜单">
+        <section v-for="group in navigationGroups" :key="group.id" class="nav-section" :aria-labelledby="'nav-group-'+group.id">
+          <h2 :id="'nav-group-'+group.id" class="nav-label">{{ group.name }}</h2>
+          <button v-for="item in group.items" :key="item.id" type="button"
+            :class="{ selected: page === item.id }" :aria-current="page === item.id ? 'page' : undefined"
+            :aria-label="item.name" :title="item.name" @click="go(item.id)">
+            <component :is="item.icon" aria-hidden="true"/><span>{{ item.name }}</span>
+          </button>
+        </section>
+      </nav>
+      <div class="aside-controls">
+        <button type="button" class="sidebar-collapse" :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" :aria-expanded="!sidebarCollapsed" @click="sidebarCollapsed=!sidebarCollapsed">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg><span>{{ sidebarCollapsed ? '展开菜单' : '收起菜单' }}</span>
+        </button>
+      </div>
+    </aside>
+    <div class="workspace" :inert="mobileNav && menuOpen"><header>
       <div class="header-title">
-        <button class="menu-toggle" aria-label="打开菜单" :aria-expanded="menuOpen" @click="menuOpen=!menuOpen">☰</button>
+        <button ref="menuToggle" type="button" class="menu-toggle" aria-label="打开菜单" aria-controls="operator-sidebar" :aria-expanded="menuOpen" @click="openMobileNav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         <span class="breadcrumb">{{ breadcrumbGroup }} /</span><strong>{{ title }}</strong>
       </div>
       <div class="header-actions" @pointerdown.stop>
@@ -19,41 +42,47 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
           <input ref="globalSearchInput" v-model="globalQuery" aria-label="全局搜索" placeholder="搜索客户、实例、订单…" autocomplete="off" @focus="openHeaderPanel('search')" @keydown.enter="selectFirstSearchResult" @keydown.esc="closeHeaderPanels">
           <span class="search-shortcut">Ctrl K</span>
-          <div v-if="searchOpen && globalQuery.trim()" class="header-panel search-results-panel">
-            <button v-for="result in searchResults" :key="result.key" type="button" class="search-result" @click.stop="selectSearchResult(result)">
-              <span><strong>{{ result.title }}</strong><small>{{ result.meta }}</small></span>
-              <span aria-hidden="true">›</span>
-            </button>
-            <p v-if="!searchResults.length" class="header-panel-empty">没有匹配的客户、项目或授权记录</p>
-          </div>
+          <Transition name="header-pop">
+            <div v-if="searchOpen && globalQuery.trim()" class="header-panel search-results-panel">
+              <button v-for="result in searchResults" :key="result.key" type="button" class="search-result" @click.stop="selectSearchResult(result)">
+                <span><strong>{{ result.title }}</strong><small>{{ result.meta }}</small></span>
+                <span aria-hidden="true">›</span>
+              </button>
+              <p v-if="!searchResults.length" class="header-panel-empty">没有匹配的客户、项目或授权记录</p>
+            </div>
+          </Transition>
         </div>
         <div class="header-popover notification-wrap">
           <button type="button" class="header-icon-button" aria-label="最近操作通知" :aria-expanded="notificationsOpen" @click.stop="toggleHeaderPanel('notifications')">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
             <i v-if="data.audit.length" class="notification-dot"></i>
           </button>
-          <section v-if="notificationsOpen" class="header-panel notifications-panel">
-            <header><strong>最近操作</strong><button type="button" @click="go('audit');notificationsOpen=false">查看全部</button></header>
-            <button v-for="row in recentAudit" :key="row.id || row.created_at" type="button" class="notification-item" @click="go('audit');notificationsOpen=false">
-              <span class="notification-item-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="m9 12 2 2 5-5"/></svg></span>
-              <span><strong>{{ actionLabels[row.action] || row.action }}</strong><small>{{ row.actor }} · {{ time(row.created_at) }}</small></span>
-            </button>
-            <p v-if="!recentAudit.length" class="header-panel-empty">暂无最近操作</p>
-          </section>
+          <Transition name="header-pop">
+            <section v-if="notificationsOpen" class="header-panel notifications-panel">
+              <header><strong>最近操作</strong><button type="button" @click="go('audit');notificationsOpen=false">查看全部</button></header>
+              <button v-for="row in recentAudit" :key="row.id || row.created_at" type="button" class="notification-item" @click="go('audit');notificationsOpen=false">
+                <span class="notification-item-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="m9 12 2 2 5-5"/></svg></span>
+                <span><strong>{{ actionLabels[row.action] || row.action }}</strong><small>{{ row.actor }} · {{ time(row.created_at) }}</small></span>
+              </button>
+              <p v-if="!recentAudit.length" class="header-panel-empty">暂无最近操作</p>
+            </section>
+          </Transition>
         </div>
         <div class="header-popover account-wrap">
           <button type="button" class="user-chip" :aria-expanded="accountOpen" @click.stop="toggleHeaderPanel('account')">
             <span class="user-avatar">{{ username.slice(0, 1) }}</span><span class="user-name">{{ username }}</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
-          <section v-if="accountOpen" class="header-panel account-panel">
-            <div class="account-summary"><span class="user-avatar">{{ username.slice(0, 1) }}</span><span><strong>{{ username }}</strong><small>运营账号</small></span></div>
-            <button type="button" class="account-action" :disabled="logoutBusy" @click="logout">{{ logoutBusy ? '正在退出…' : '退出登录' }}</button>
-          </section>
+          <Transition name="header-pop">
+            <section v-if="accountOpen" class="header-panel account-panel">
+              <div class="account-summary"><span class="user-avatar">{{ username.slice(0, 1) }}</span><span><strong>{{ username }}</strong><small>运营账号</small></span></div>
+              <button type="button" class="account-action" :disabled="logoutBusy" @click="logout">{{ logoutBusy ? '正在退出…' : '退出登录' }}</button>
+            </section>
+          </Transition>
         </div>
       </div>
     </header>
       <section class="content" :class="{ 'overview-content': page==='overview' }" :aria-busy="busy">
-        <div class="page-heading"><div><h1 ref="heading" tabindex="-1">{{ title }}</h1><p class="muted">{{ descriptions[page] }}</p></div><div class="actions"><el-button :loading="busy" @click="refresh">{{ busy?'加载中':'刷新' }}</el-button><el-button v-if="createActions[page]" type="primary" @click="open(createActions[page])">{{ createLabels[page] }}</el-button><el-button v-if="page==='licenses'" type="primary" @click="showPublicKey">查看验证公钥</el-button></div></div>
+        <div class="page-heading"><div><h1 ref="heading" tabindex="-1">{{ title }}</h1><p class="muted">{{ currentPage.description }}</p></div><div class="actions"><el-button :loading="busy" @click="refresh">{{ busy?'加载中':'刷新' }}</el-button><el-button v-if="createActions[page]" type="primary" @click="open(createActions[page])">{{ createLabels[page] }}</el-button><el-button v-if="page==='licenses'" type="primary" @click="showPublicKey">查看验证公钥</el-button></div></div>
         <el-alert v-if="dataError" class="data-error" :title="(loaded?'刷新失败，当前显示上次加载的数据：':'数据加载失败：')+dataError" type="error" :closable="false" show-icon/><div v-if="busy&&!loaded" class="page-loading" role="status">正在加载运营数据…</div>
         <template v-if="loaded&&page==='overview'">
           <div class="stats">
@@ -97,13 +126,14 @@
             </el-card>
           </div>
         </template>
-                <SupportAdmin v-if="loaded&&page==='support'" :api="api" :customers="data.customers"/>
+        <SupportAdmin v-if="loaded&&page==='support'" :api="api" :customers="data.customers"/>
         <UsageAccounts v-if="loaded&&page==='usage'" :api="api"/>
         <SmsServices v-if="loaded&&page==='sms'" :api="api" :refresh="refreshAfterWrite"/>
         <WechatTemplates v-if="loaded&&page==='wechatTemplates'" :api="api" :products="data.products"/>
+        <WechatOpenPlatform v-if="loaded&&page==='wechatOpenPlatform'" :api="api"/>
         <KeepAlive><Operations v-if="loaded&&operationsPages.includes(page)" :page="page" :data="data" :api="api" :refresh="refreshAfterWrite" :create-request="operationsCreateRequest" @consume-create-request="operationsCreateRequest=0" @publish="publish"/></KeepAlive>
         <KeepAlive><ServiceGroups v-if="loaded&&page==='serviceGroups'" :data="data" :api="api" :refresh="refreshAfterWrite"/></KeepAlive>
-        <section v-if="loaded&&page!=='overview'&&page!=='support'&&page!=='usage'&&page!=='sms'&&page!=='serviceGroups'&&!operationsPages.includes(page)" class="workspace-page">
+        <section v-if="loaded&&currentPage.table" class="workspace-page">
           <div class="insight-grid">
             <article v-for="metric in genericPageMetrics" :key="metric.label" class="insight-card">
               <span>{{ metric.label }}</span><strong>{{ metric.value }}</strong><small>{{ metric.detail }}</small>
@@ -111,7 +141,7 @@
           </div>
           <section class="workspace-panel">
             <header class="workspace-panel-head">
-              <div class="workspace-panel-title"><h2>数据列表</h2><p>{{ descriptions[page] }}</p></div>
+              <div class="workspace-panel-title"><h2>数据列表</h2></div>
               <div class="workspace-panel-actions"><el-input v-model="search" placeholder="搜索编号、名称或状态" clearable aria-label="搜索当前列表" class="workspace-search"/><span class="panel-count">{{ records.length }}<small>条记录</small></span></div>
             </header>
             <div class="workspace-table-body generic-table-body">
@@ -136,7 +166,6 @@
           <el-table v-if="page==='entitlements'" :data="records" stripe><el-table-column prop="customer_name" label="客户" min-width="130"/><el-table-column prop="instance_name" label="实例" min-width="140"><template #default="{row}">{{ row.instance_name }}<br/><small class="muted">{{ row.instance_id }}</small></template></el-table-column><el-table-column prop="module_name" label="功能" min-width="150"><template #default="{row}">{{ row.module_name }}<br/><small class="muted">{{ row.module_id }}</small></template></el-table-column><el-table-column label="授权状态" min-width="130"><template #default="{row}"><el-switch v-model="row.enabled" :loading="entitlementBusy===row.instance_id+':'+row.module_id" :disabled="!!entitlementBusy" :aria-label="'切换 '+row.module_name" @change="toggleEntitlement(row,$event)"/><el-tag class="status-tag" :type="entitlementTag(row.status)" size="small">{{ entitlementStatus(row.status) }}</el-tag></template></el-table-column><el-table-column label="开始 / 到期" min-width="210"><template #default="{row}"><span>{{ time(row.valid_from) }}</span><br/><span>{{ time(row.valid_until) }}</span></template></el-table-column><el-table-column label="剩余天数" width="105"><template #default="{row}"><strong>{{ row.remaining_days }}</strong> 天</template></el-table-column><el-table-column label="价格周期" min-width="150"><template #default="{row}">{{ money(row.price_cents) }} / {{ row.term_days }} 天</template></el-table-column><el-table-column label="操作" min-width="210"><template #default="{row}"><el-button link type="primary" @click="open('entitlement',row)">编辑</el-button><el-button link type="success" @click="startEntitlementRenewal(row)">续费</el-button><el-button link type="danger" @click="removeEntitlement(row)">删除</el-button></template></el-table-column></el-table>
           <el-table v-if="page==='orders'" :data="records" stripe><el-table-column prop="id" label="订单编号" min-width="280"/><el-table-column prop="customer_name" label="客户" min-width="130"/><el-table-column prop="module_name" label="功能模块" min-width="150"/><el-table-column label="订单金额"><template #default="{row}">{{ money(row.amount_cents) }}</template></el-table-column><el-table-column label="授权区间" min-width="230"><template #default="{row}">{{ row.valid_from ? time(row.valid_from)+' 至 '+time(row.valid_until) : '缺少报价快照' }}<br/><small class="muted">实际新增 {{ orderActualDays(row) == null ? '待确认' : orderActualDays(row)+' 天' }}</small></template></el-table-column><el-table-column label="状态" min-width="140"><template #default="{row}"><el-tag :type="row.granted_at?'success':row.status==='PAID'?'warning':'info'">{{ row.granted_at?'已交付授权':status(row.status) }}</el-tag><br/><small v-if="row.refund_reference" class="muted">退款 {{ row.refund_reference }}</small></template></el-table-column><el-table-column label="操作" min-width="260"><template #default="{row}"><el-button v-if="row.status==='UNPAID'" link type="primary" @click="open('payment',row)">确认收款</el-button><el-button v-if="row.status==='UNPAID'" link type="primary" @click="maintenanceGrant(row)">维护期接入</el-button><el-button v-if="!row.granted_at&&['UNPAID','PAID','MAINTENANCE'].includes(row.status)" link type="danger" @click="cancelOrder(row)">{{ row.status==='PAID'?'退款作废':'作废' }}</el-button><el-button v-if="(row.status==='PAID'||row.status==='MAINTENANCE')" link type="primary" @click="issue(row)">{{ row.granted_at?'查看授权':'签发授权' }}</el-button></template></el-table-column></el-table>
           <el-table v-if="page==='licenses'" :data="records" stripe><el-table-column prop="id" label="授权编号" min-width="290"/><el-table-column prop="customer_id" label="客户编号" min-width="120"/><el-table-column prop="instance_id" label="绑定实例" min-width="300"/><el-table-column label="域名授权" min-width="200"><template #default="{row}">{{ (row.domains||[]).join('、') }}</template></el-table-column><el-table-column label="签发时间" min-width="180"><template #default="{row}">{{ time(row.issued_at) }}</template></el-table-column><el-table-column label="维护期/授权到期" min-width="180"><template #default="{row}">{{ time(row.expires_at) }}</template></el-table-column><el-table-column label="操作"><template #default="{row}"><el-button link type="primary" @click="viewLicense(row)">查看交付内容</el-button></template></el-table-column></el-table>
-          <el-table v-if="page==='releases'" :data="records" stripe><el-table-column prop="version" label="版本号" min-width="180"/><el-table-column label="通道"><template #default="{row}">{{ row.channel==='stable'?'正式版':'预览版' }}</template></el-table-column><el-table-column prop="notes" label="更新说明" min-width="220" show-overflow-tooltip/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.status==='PUBLISHED'?'success':'info'">{{ status(row.status) }}</el-tag></template></el-table-column><el-table-column label="操作" min-width="190"><template #default="{row}"><el-button v-if="row.status==='DRAFT'" link type="primary" @click="publish(row)">发布版本信息</el-button><a v-if="row.status==='PUBLISHED'" :href="publicReleaseUrl(row)" target="_blank" rel="noopener noreferrer">查看发布说明</a></template></el-table-column></el-table>
           <el-table v-if="page==='audit'" :data="records" stripe><el-table-column label="时间" min-width="180"><template #default="{row}">{{ time(row.created_at) }}</template></el-table-column><el-table-column prop="actor" label="运营账号"/><el-table-column label="操作" min-width="180"><template #default="{row}">{{ actionLabels[row.action] || row.action }}</template></el-table-column><el-table-column prop="target" label="关联编号" min-width="280"/><el-table-column prop="detail" label="操作记录" min-width="240" show-overflow-tooltip/></el-table>
               <ListPager :total="total" :state="listState"/>
             </div>
@@ -168,31 +197,36 @@ import UsageAccounts from './UsageAccounts.vue'
 import SmsServices from './SmsServices.vue'
 import WechatTemplates from './WechatTemplates.vue'
 import { useRecords } from './records'
-const Operations=defineAsyncComponent({loader:()=>import('./Operations.vue'),delay:120,timeout:30000,loadingComponent:{render:()=>h('div',{class:'page-loading',role:'status'},'正在加载页面…')},errorComponent:{render:()=>h('div',{class:'page-loading',role:'alert'},['页面资源加载失败，请检查网络。',h('button',{onClick:()=>window.location.reload()},'重新加载')])}})
-const ServiceGroups=defineAsyncComponent({loader:()=>import('./ServiceGroups.vue'),delay:120,timeout:30000,loadingComponent:{render:()=>h('div',{class:'page-loading',role:'status'},'正在加载服务组页面…')},errorComponent:{render:()=>h('div',{class:'page-loading',role:'alert'},['页面资源加载失败，请检查网络。',h('button',{onClick:()=>window.location.reload()},'重新加载')])}})
-const SupportAdmin=defineAsyncComponent(()=>import('./SupportAdmin.vue'))
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { HomeFilled, User, Monitor, Goods, Document, Key, CircleCheck, UploadFilled, Clock, Connection, CreditCard } from '@element-plus/icons-vue'
-const navigationGroups=[
-  {name:'工作台',items:[{id:'overview',name:'运营概览',icon:HomeFilled}]},
-  {name:'客户与业务',items:[{id:'customers',name:'客户管理',icon:User},{id:'projects',name:'项目管理',icon:Monitor},{id:'instances',name:'实例接入',icon:Connection}]},
-  {name:'产品与授权',items:[{id:'products',name:'软件中心',icon:Goods},{id:'modules',name:'功能与定价',icon:Goods},{id:'entitlements',name:'客户功能',icon:Key}]},
-  {name:'账户与结算',items:[{id:'usage',name:'实名用量账户',icon:CreditCard},{id:'orders',name:'购买订单',icon:Document},{id:'licenses',name:'授权管理',icon:Key}]},
-  {name:'发布与设置',items:[{id:'releases',name:'版本发布',icon:UploadFilled},{id:'serviceGroups',name:'服务组发布',icon:Connection},{id:'wechatTemplates',name:'公众号模板',icon:Connection},{id:'payments',name:'支付设置',icon:CreditCard},{id:'sms',name:'短信服务',icon:Connection},{id:'mail',name:'邮件通知',icon:Connection},{id:'audit',name:'操作记录',icon:Clock}]}
-]
-const supportItem={id:'support',name:'在线客服',icon:Connection}
-const navigation=computed(()=>[...navigationGroups.flatMap(group=>group.items),supportItem])
-const descriptions={overview:'统一管理客户授权、开通流程与交付状态。',support:'管理授权中心在线客服会话与客户入口。',customers:'登记客户编号与名称，与客户系统独立维护。',instances:'将授权绑定到客户系统显示的实例编号。',modules:'先确认价格与期限，再开放客户在线购买。',entitlements:'按实例维护每项付费功能的授权状态、有效期和续费。',usage:'管理实名核验的按次余额、冻结金额、核验请求和资金流水。',sms:'统一维护阿里云短信、模板、项目计费、套餐和用量账本。',wechatTemplates:'统一维护公众号通知场景、官方字段类型和默认映射；客户实例只匹配自己的模板 ID。',products:'登记不同类型的软件项目与 GitHub 正式版仓库。',projects:'按项目维护到期时间、暂停策略、支付接入和通知邮箱。',payments:'统一维护授权中心收款参数，再由项目选择可用支付方式。',mail:'配置邮箱发信与查看重要通知发送记录。',orders:'查看客户在线购买、人工维护期接入和授权签发记录。',licenses:'查看与交付签名授权，签发私钥留在运营中心。',releases:'维护客户端的版本目录与发布说明。',serviceGroups:'登记多租户服务组成员，签发共享发布计划。',audit:'保留客户登记、在线收款、退款和签发记录。'}
+import { User, Monitor, Document, CircleCheck } from '@element-plus/icons-vue'
+import { navigationGroups, navigationItems, pageById, pageFromHash } from './navigation.js'
+
+function lazyPage(loader){
+  return defineAsyncComponent({
+    loader,
+    delay:120,
+    timeout:30000,
+    loadingComponent:{render:()=>h('div',{class:'page-loading',role:'status'},'正在加载页面…')},
+    errorComponent:{render:()=>h('div',{class:'page-loading',role:'alert'},['页面资源加载失败，请检查网络。',h('button',{type:'button',onClick:()=>window.location.reload()},'重新加载')])}
+  })
+}
+const Operations=lazyPage(()=>import('./Operations.vue'))
+const ServiceGroups=lazyPage(()=>import('./ServiceGroups.vue'))
+const SupportAdmin=defineAsyncComponent(()=>import('./SupportAdmin.vue'))
+const WechatOpenPlatform=lazyPage(()=>import('./WechatOpenPlatform.vue'))
 const actionLabels={SAVE_PRODUCT:'保存软件与仓库',UPDATE_CUSTOMER:'更新客户',DELETE_CUSTOMER:'删除客户',CREATE_PROJECT:'新增项目',UPDATE_PROJECT:'更新项目维护',CREATE_MODULE:'登记功能模块',UPDATE_MAIL_SETTINGS:'保存邮箱配置',QUEUE_TEST_MAIL:'测试发信',RETRY_MAIL:'重试邮件',UPDATE_RELEASE_ITEMS:'配置更新内容',CREATE_UPDATE_PLAN:'生成更新计划',REISSUE_MAINTENANCE_LICENSE:'同步维护授权',EXPORT_INSTANCE_IDENTITY:'导出实例接入凭据',CLIENT_VERSION_REPORT:'客户端版本上报',LOGIN:'登录后台',CREATE_CUSTOMER:'登记客户',CREATE_INSTANCE:'登记实例',UPDATE_INSTANCE:'更新授权域名/维护期',CREATE_SERVICE_GROUP:'新增共享服务组',UPDATE_SERVICE_GROUP:'更新共享服务组',CREATE_SHARED_RELEASE_PLAN:'签发共享发布计划',UPDATE_MODULE:'调整模块价格',CREATE_WECHAT_TEMPLATE_SCHEME:'新增公众号模板方案',UPDATE_WECHAT_TEMPLATE_SCHEME:'更新公众号模板方案',DELETE_WECHAT_TEMPLATE_SCHEME:'删除公众号模板方案',CREATE_ORDER:'创建功能订单',CONFIRM_ONLINE_PAYMENT:'在线支付自动确认',CONFIRM_MANUAL_PAYMENT:'确认人工收款',UPLOAD_PAYMENT_KEY:'上传支付密钥',UPDATE_PLUGIN:'配置客户插件',GRANT_MAINTENANCE_ACCESS:'维护期接入',ISSUE_LICENSE:'签发授权',CREATE_ENTITLEMENT:'新增客户功能',UPDATE_ENTITLEMENT:'编辑客户功能',DELETE_ENTITLEMENT:'删除客户功能',CREATE_RELEASE_DRAFT:'登记版本草稿',PUBLISH_RELEASE_METADATA:'发布版本信息'}
 const createActions={customers:'customer',instances:'instance',entitlements:'entitlement',orders:'order',modules:'newModule',releases:'release'},createLabels={customers:'新增客户',instances:'登记实例',entitlements:'新增客户功能',orders:'创建订单',modules:'新增功能模块',releases:'新增版本'}
+const mobileNavQuery=window.matchMedia('(max-width: 900px)')
+const mobileNav=ref(mobileNavQuery.matches), menuToggle=ref(null)
 const menuOpen=ref(false), sidebarCollapsed=ref(false), searchOpen=ref(false), notificationsOpen=ref(false), accountOpen=ref(false), globalQuery=ref(''), globalSearchInput=ref(null)
 const rememberedUsername=(()=>{try{return localStorage.getItem('authority:remember-username')||''}catch{return ''}})()
 const rememberLogin=ref(Boolean(rememberedUsername))
 const ready=ref(false),bootError=ref(''),loggedIn=ref(false),username=ref(''),csrf=ref(''),busy=ref(false),saving=ref(false),loginBusy=ref(false),logoutBusy=ref(false),page=ref('overview'),heading=ref(null),dataError=ref(''),loaded=ref(false)
 const operationsPages=['products','projects','payments','mail','releases'], operationsCreateRequest=ref(0)
 const credentials=reactive({username:rememberedUsername||'admin',password:''}),data=reactive({products:[],projects:[],paymentProviders:[],mailSettings:{},mailQueue:[],customers:[],instances:[],modules:[],entitlements:[],orders:[],licenses:[],releases:[],serviceGroups:[],sharedReleasePlans:[],wechatTemplateSchemes:[],audit:[]})
-const title=computed(()=>navigation.value.find(item=>item.id===page.value)?.name)
-const breadcrumbGroup=computed(()=>page.value==='support'?'工作台':navigationGroups.find(group=>group.items.some(item=>item.id===page.value))?.name||'工作台')
+const currentPage=computed(()=>pageById(page.value))
+const title=computed(()=>currentPage.value.name)
+const breadcrumbGroup=computed(()=>currentPage.value.groupName)
 const recentAudit=computed(()=>data.audit.slice(0,4))
 const genericPageMetrics=computed(()=>{
   const today=new Date().toLocaleDateString('zh-CN')
@@ -211,7 +245,7 @@ const searchResults=computed(()=>{
   const query=globalQuery.value.trim().toLowerCase()
   if(!query)return []
   const pool=[
-    ...navigation.value.map(item=>({key:'page:'+item.id,title:item.name,meta:'功能入口',target:item.id,search:item.name})),
+    ...navigationItems.map(item=>({key:'page:'+item.id,title:item.name,meta:item.groupName,target:item.id,search:item.name})),
     ...data.customers.map(row=>({key:'customer:'+row.id,title:row.name||row.id,meta:'客户 · '+(row.id||''),target:'customers',search:[row.name,row.id,row.note].filter(Boolean).join(' ')})),
     ...data.projects.map(row=>({key:'project:'+row.id,title:row.name||row.id,meta:'项目 · '+(row.customer_name||row.customer_id||''),target:'projects',search:[row.name,row.id,row.customer_name,row.customer_id].filter(Boolean).join(' ')})),
     ...data.instances.map(row=>({key:'instance:'+row.id,title:row.name||row.id,meta:'实例 · '+(row.runtime_tenant_id||row.id),target:'instances',search:[row.name,row.id,row.runtime_tenant_id,...(row.domains||[])].filter(Boolean).join(' ')})),
@@ -276,7 +310,7 @@ const processSteps=computed(()=>{
   ].map(([title,subtitle],index)=>({title,subtitle,done:done[index],active:index===active&&!done[index]}))
 })
 const {query:search,state:listState,total,rows:records}=useRecords(()=>data[page.value]||[],()=>page.value)
-function go(target){if(target)page.value=target}
+function go(target){if(!target)return;if(target===page.value){if(menuOpen.value)closeMobileNav();return}page.value=target}
 function startProjectFlow(){if(!data.customers.length){open('customer');return}page.value='projects';operationsCreateRequest.value++}
 function closeHeaderPanels(){searchOpen.value=false;notificationsOpen.value=false;accountOpen.value=false}
 function openHeaderPanel(panel){searchOpen.value=panel==='search';notificationsOpen.value=panel==='notifications';accountOpen.value=panel==='account'}
@@ -292,7 +326,6 @@ function mobileCardSubtitle(row){return ({customers:row.id,instances:row.custome
 function mobileCardStatus(row){if(page.value==='customers'||page.value==='modules')return {label:status(row.status),type:row.status==='ACTIVE'?'success':'info'};if(page.value==='instances')return {label:row.client_version?'已上报':'待上报',type:row.client_version?'success':'info'};if(page.value==='entitlements')return {label:entitlementStatus(row.status),type:entitlementTag(row.status)};if(page.value==='orders')return {label:row.granted_at?'已交付':status(row.status),type:row.granted_at?'success':row.status==='UNPAID'?'warning':'info'};if(page.value==='licenses')return {label:Date.parse(row.expires_at)>Date.now()?'有效':'已到期',type:Date.parse(row.expires_at)>Date.now()?'success':'info'};return null}
 function mobileCardFields(row){if(page.value==='customers')return [{label:'登记时间',value:time(row.created_at)},{label:'备注',value:row.note||'—'}];if(page.value==='instances')return [{label:'运行时租户',value:row.runtime_tenant_id||'未登记'},{label:'维护期至',value:time(row.maintenance_until)},{label:'客户端版本',value:row.client_version||'待上报'},{label:'域名',value:(row.domains||[]).join('、')||'—'}];if(page.value==='modules')return [{label:'所属平台',value:productName(row.product_id)},{label:'价格',value:row.price_cents==null?'尚未定价':money(row.price_cents)},{label:'最低版本',value:row.min_version||'—'}];if(page.value==='entitlements')return [{label:'功能模块',value:row.module_name||'—'},{label:'剩余天数',value:row.remaining_days+' 天'},{label:'到期时间',value:time(row.valid_until)},{label:'价格周期',value:money(row.price_cents)+' / '+row.term_days+' 天'}];if(page.value==='orders')return [{label:'订单编号',value:row.id},{label:'订单金额',value:money(row.amount_cents)},{label:'授权区间',value:row.valid_from?time(row.valid_from)+' 至 '+time(row.valid_until):'缺少报价快照'}];if(page.value==='licenses')return [{label:'绑定实例',value:row.instance_id||'—'},{label:'域名授权',value:(row.domains||[]).join('、')||'—'},{label:'授权到期',value:time(row.expires_at)}];return [{label:'时间',value:time(row.created_at)},{label:'关联编号',value:row.target||'—'},{label:'操作记录',value:row.detail||'—'}]}
 function orderActualDays(row){const start=Date.parse(row?.valid_from),end=Date.parse(row?.valid_until);return Number.isFinite(start)&&Number.isFinite(end)&&end>start?Math.ceil((end-start)/86400000):null}
-function publicReleaseUrl(row){return `${window.location.origin}/public/release-notes/${encodeURIComponent(row.product_id)}/${encodeURIComponent(row.version)}`}
 function status(value){return {ACTIVE:'已启用',DISABLED:'已停用',EXPIRED:'已过期',PENDING:'未生效',DRAFT:'草稿',UNPAID:'待收款',PAID:'已收款',MAINTENANCE:'维护期接入',CANCELLED:'已作废',PUBLISHED:'已发布'}[value]||value}
 function entitlementStatus(value){return {ACTIVE:'授权有效',DISABLED:'已暂停授权',EXPIRED:'已过期',PENDING:'未生效'}[value]||value}
 function entitlementTag(value){return {ACTIVE:'success',DISABLED:'info',EXPIRED:'danger',PENDING:'warning'}[value]||'info'}
@@ -338,13 +371,66 @@ async function copyDelivery(){try{await navigator.clipboard.writeText(deliveryTe
 function downloadDelivery(){const url=URL.createObjectURL(new Blob([deliveryText.value],{type:'text/plain;charset=utf-8'}));const anchor=document.createElement('a');anchor.href=url;anchor.download=deliveryName.value;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 async function publish(release){try{await ElMessageBox.confirm('请确认 GitHub Release 与说明已经核对。此操作发布版本信息，不执行客户服务器更新。','发布版本信息',{type:'info'});await api(`/releases/${encodeURIComponent(release.version)}/publish`,{method:'POST',body:{productId:release.product_id}});await refreshAfterWrite();ElMessage.success('版本信息已发布')}catch(error){if(error?.message)ElMessage.error(error.message)}}
 async function connect(){bootError.value='';try{const session=await api('/session');if(session.authenticated){loggedIn.value=true;username.value=session.username;csrf.value=session.csrf;await refresh()}ready.value=true}catch(error){bootError.value='运营服务连接失败：'+error.message}}
-function readPage(){const id=window.location.hash.slice(1);page.value=navigation.value.some(item=>item.id===id)?id:'overview'}
-function escapeMenu(event){if(event.key==='Escape'){menuOpen.value=false;closeHeaderPanels()}if(loggedIn.value&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();activateGlobalSearch()}}
-watch(page,async value=>{window.location.hash=value;menuOpen.value=false;closeHeaderPanels();dialog.value=false;deliveryVisible.value=false;window.scrollTo(0,0);await nextTick();document.querySelector('.nav-scroll button.selected')?.scrollIntoView({block:'nearest'});heading.value?.focus({preventScroll:true})})
-watch(menuOpen,value=>{document.body.style.overflow=value?'hidden':''})
+function readPage(){page.value=pageFromHash(window.location.hash)}
+function selectedNavButton(){return document.querySelector('#operator-sidebar button[aria-current="page"]')}
+async function openMobileNav(){
+  if(!mobileNav.value||menuOpen.value)return
+  closeHeaderPanels()
+  menuOpen.value=true
+  await nextTick()
+  const selected=selectedNavButton()
+  selected?.scrollIntoView({block:'nearest',inline:'nearest'})
+  selected?.focus({preventScroll:true})
+}
+async function closeMobileNav(){
+  menuOpen.value=false
+  await nextTick()
+  menuToggle.value?.focus({preventScroll:true})
+}
+function updateMobileNav(event){
+  mobileNav.value=event.matches
+  if(!event.matches)menuOpen.value=false
+}
+function escapeMenu(event){
+  if(event.key==='Escape'){
+    if(menuOpen.value){event.preventDefault();closeMobileNav()}
+    closeHeaderPanels()
+  }
+  if(loggedIn.value&&!menuOpen.value&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();activateGlobalSearch()}
+}
+watch(page,async value=>{
+  if(window.location.hash!=='#'+value)window.location.hash=value
+  menuOpen.value=false
+  closeHeaderPanels()
+  dialog.value=false
+  deliveryVisible.value=false
+  window.scrollTo(0,0)
+  await nextTick()
+  if(!mobileNav.value)selectedNavButton()?.scrollIntoView({block:'nearest',inline:'nearest'})
+  heading.value?.focus({preventScroll:true})
+})
+watch(menuOpen,value=>document.body.classList.toggle('authority-nav-open',value))
+watch(()=>ready.value&&loggedIn.value,active=>{
+  if(active&&!mobileNav.value)selectedNavButton()?.scrollIntoView({block:'nearest',inline:'nearest'})
+},{flush:'post'})
 watch(loggedIn,value=>{if(!value){dialog.value=false;deliveryVisible.value=false}})
-onMounted(()=>{readPage();window.addEventListener('hashchange',readPage);window.addEventListener('keydown',escapeMenu);document.addEventListener('pointerdown',closeHeaderPanels);connect()})
-onUnmounted(()=>{window.removeEventListener('hashchange',readPage);window.removeEventListener('keydown',escapeMenu);document.removeEventListener('pointerdown',closeHeaderPanels);document.body.style.overflow=''})
+onMounted(()=>{
+  readPage()
+  if(mobileNavQuery.addEventListener)mobileNavQuery.addEventListener('change',updateMobileNav)
+  else mobileNavQuery.addListener(updateMobileNav)
+  window.addEventListener('hashchange',readPage)
+  window.addEventListener('keydown',escapeMenu)
+  document.addEventListener('pointerdown',closeHeaderPanels)
+  connect()
+})
+onUnmounted(()=>{
+  if(mobileNavQuery.removeEventListener)mobileNavQuery.removeEventListener('change',updateMobileNav)
+  else mobileNavQuery.removeListener(updateMobileNav)
+  window.removeEventListener('hashchange',readPage)
+  window.removeEventListener('keydown',escapeMenu)
+  document.removeEventListener('pointerdown',closeHeaderPanels)
+  document.body.classList.remove('authority-nav-open')
+})
 </script>
 <style>
 .el-date-editor.el-input,

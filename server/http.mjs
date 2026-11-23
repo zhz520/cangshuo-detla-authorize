@@ -11,6 +11,7 @@ import { Support } from './support.mjs'
 import { UsageBilling } from './usage.mjs'
 import { IdentityVerificationService } from './identity.mjs'
 import { IdentityProviderSettings } from './identity-provider-settings.mjs'
+import { WechatOpenPlatform } from './wechat-open-platform.mjs'
 import { IdentityPackageService } from './identity-packages.mjs'
 import { IdentityPackagePaymentService } from './identity-payments.mjs'
 import { SmsService } from './sms.mjs'
@@ -29,7 +30,7 @@ const requestBaseUrl = request => {
   return `${protocol}://${host}`
 }
 const releaseNotesPage = (productId, release) => `<main><p class="eyebrow">CANGSHUO · RELEASE NOTES</p><h1>软件正式版 ${html(release.version)}</h1><p class="meta">软件 ${html(productId)} · 发布于 ${html(release.published_at)}</p><section><h2>更新说明</h2><pre>${html(release.notes)}</pre></section><section><h2>更新内容</h2>${release.items.length ? `<ul>${release.items.map(item=>`<li><strong>${html(item.name)}</strong>${item.required?' <span class="tag">必要更新</span>':''}${item.description?`<p>${html(item.description)}</p>`:''}</li>`).join('')}</ul>` : '<p>此版本暂未登记可选更新内容。</p>'}</section><p class="foot">此页由授权运营中心提供。</p></main>`
-export function createAuthorityServer(store, { secureCookie = false, staticDirectory, allowedOrigins = [], support = new Support(store), payments = null, sms = new SmsService(store) } = {}) {
+export function createAuthorityServer(store, { secureCookie = false, staticDirectory, allowedOrigins = [], support = new Support(store), payments = null, sms = new SmsService(store), wechat = new WechatOpenPlatform(store, sms.masterKey) } = {}) {
   payments ||= new PaymentService(store, { sms })
   payments.smsPackagePayments ||= new SmsPackagePaymentService(store, { sms, payments })
   const mailer = new Mailer(store)
@@ -55,6 +56,36 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
     const json = (data, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(data)) }
     try {
       const url = new URL(request.url, 'http://localhost'), route = url.pathname, method = request.method
+      if (route === '/api/wechat/open-platform/events' && method === 'POST') {
+        const chunks = []
+        let size = 0
+        for await (const chunk of request.iterator({ destroyOnReturn:false })) {
+          size += chunk.length
+          if (size > 65536) fail('微信事件过大',413)
+          chunks.push(chunk)
+        }
+        response.setHeader('Content-Type','text/plain; charset=utf-8')
+        return response.end(wechat.handleEvent(Buffer.concat(chunks).toString('utf8'),url.searchParams))
+      }
+      const wxBrowser = /^\/api\/wechat\/open-platform\/(launch|complete)\/([A-Za-z0-9_-]{43})$/.exec(route)
+      if (wxBrowser && method === 'GET') {
+        const [,action,state] = wxBrowser
+        response.setHeader('Referrer-Policy','no-referrer')
+        const name = 'wx_open_' + state
+        const cookiePath = '/api/wechat/open-platform/complete/' + state
+        if (action === 'launch') {
+          const result = wechat.launch(state)
+          response.setHeader('Set-Cookie', name + '=' + result.browser + '; Path=' + cookiePath + '; Max-Age=600; HttpOnly; Secure; SameSite=Lax')
+          response.writeHead(302,{ Location:result.url })
+          return response.end()
+        }
+        const browser = (request.headers.cookie || '').split(';').map(value=>value.trim()).find(value=>value.startsWith(name+'='))?.slice(name.length+1)
+        await wechat.complete(state,browser,url.searchParams.get('auth_code'))
+        response.setHeader('Set-Cookie', name + '=; Path=' + cookiePath + '; Max-Age=0; HttpOnly; Secure; SameSite=Lax')
+        response.setHeader('Content-Type','text/html; charset=utf-8')
+        response.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        return response.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>公众号授权成功</title><h1>公众号授权成功</h1><p>请关闭此页，返回客户后台。</p>')
+      }
       const publicSupport=route.startsWith('/api/support/')
       if(publicSupport){
         response.setHeader('Cross-Origin-Resource-Policy','same-origin')
@@ -157,6 +188,15 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         return json({...claims,updates:store.management.clientUpdates(productId,body.version,requestBaseUrl(request) || undefined),modules:store.management.clientModules(productId)})
       }
       if(route==='/api/client/update-plan' && method==='POST')return json(store.releaseService.plan(body))
+      if (route.startsWith('/api/client/wechat-open/') && method === 'POST') {
+        const caller = sms.verifyClient(request.headers, method, route, rawBody, body)
+        wechat.verifyClient(caller,body)
+        if (route === '/api/client/wechat-open/status') return json(wechat.status())
+        if (route === '/api/client/wechat-open/start') return json(await wechat.start(caller))
+        if (route === '/api/client/wechat-open/progress') return json(wechat.progress(caller,body.state))
+        if (route === '/api/client/wechat-open/token') return json(await wechat.accessToken(caller,body.appId))
+        fail('公众号接入接口不存在',404)
+      }
       if (route.startsWith('/api/client/identity/') && method === 'POST') {
         const caller = sms.verifyClient(request.headers, method, route, rawBody, body)
         if (identity.client(body).instance.id !== caller) fail('实名请求实例授权不匹配', 403)
@@ -239,6 +279,8 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         if (route.startsWith('/api/support-admin/')) return await support.owner(route, method, body, url.searchParams, session.username, json, response)
         if (route === '/api/logout' && method === 'POST') { store.logout(token); response.setHeader('Set-Cookie', 'authority_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'); return json({ ok: true }) }
         if (route === '/api/data' && method === 'GET') return json(store.lists())
+        if (route === '/api/wechat-open-platform' && method === 'GET') return json(wechat.settings())
+        if (route === '/api/wechat-open-platform' && method === 'PUT') return json(wechat.save(body,session.username))
         if (route === '/api/wechat-template-schemes' && method === 'GET') return json(store.management.wechatTemplateSchemes(url.searchParams.get('productId') || null))
         if (route === '/api/wechat-template-schemes' && method === 'POST') return json(store.management.saveWechatTemplateScheme(body, session.username), 201)
         let wechatSchemeMatch

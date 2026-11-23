@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {generateKeyPairSync,randomUUID,verify,createHash} from 'node:crypto'
+import {createPublicKey,generateKeyPairSync,randomUUID,verify,createHash} from 'node:crypto'
 import {AuthorityStore} from '../server/store.mjs'
 import {Releases,releaseItems} from '../server/releases.mjs'
 import {Mailer,renderNotificationHtml} from '../server/mail.mjs'
@@ -85,24 +85,81 @@ test('one release notification sends one copy per operator address across every 
   assert.deepEqual(new Set(rows.filter(row=>row.project_id).map(row=>row.project_id)),new Set([project,second]))
  }finally{f.close()}
 })
-test('公众号模板方案只发布字段契约并由客户实例按自己的模板 ID 匹配',()=>{
+test('公众号默认方案只建议业务字段，不包含真实公众号字段名、模板 ID 或跳转地址',()=>{
  const f=setup(),{store,instance}=f;try{
-  const created=store.management.saveWechatTemplateScheme({
+  const rows=store.management.wechatTemplateSchemes('detla')
+  assert.equal(rows.length,19)
+  assert.equal(new Set(rows.map(row=>row.role+':'+row.scenario)).size,rows.length)
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM wechat_template_schemes').get().count,0)
+  assert.deepEqual(store.management.wechatTemplateSchemes('nonexistent'),[])
+  store.management.saveProduct(null,{id:'other',name:'其他平台',kind:'WEB'},'owner')
+  assert.deepEqual(store.management.clientWechatTemplates('other'),{version:1,schemes:[]})
+  const report=store.reportVersion(store.management.identity(instance,'owner'),'1.0.0')
+  const {format,payload,signature}=report.project
+  assert.equal(format,'cangshuo-project-v1')
+  assert(verify(null,Buffer.from(format+'.'+payload),createPublicKey(store.key),Buffer.from(signature,'base64url')))
+  const project=JSON.parse(Buffer.from(payload,'base64url'))
+  assert.equal(project.wechatTemplates.version,1)
+  assert.equal(project.wechatTemplates.schemes.length,rows.length)
+  for(const row of project.wechatTemplates.schemes){
+    assert.equal(row.source,'DEFAULT')
+    assert.equal(row.version,1)
+    assert.match(row.templateHint,/搜索关键词/)
+    assert.match(row.example,/。$/u)
+    assert.equal(row.templateId,undefined)
+    assert.deepEqual(row.fields,{})
+    assert.equal(row.url,'')
+    assert.deepEqual(row.miniprogram,{})
+    for(const field of row.fieldSuggestions){
+      assert.match(field.type,/^(character_string|thing|time|amount)$/)
+      assert.match(field.source,/^(orderNo|productName|orderAmount|time|status|refundNo|refundAmount|complaintType)$/)
+      assert(field.label && field.example)
+      assert.equal(field.key,undefined)
+    }
+  }
+  const find=(role,scenario)=>project.wechatTemplates.schemes.find(row=>row.role===role&&row.scenario===scenario)
+  assert.equal(find('USER','staff_review'),undefined)
+  assert(find('USER','refund_status').fieldSuggestions.some(field=>field.source==='refundAmount'))
+  for(const role of ['PLAYER','ADMIN','CS'])
+    assert.deepEqual(find(role,'refund_status').fieldSuggestions.map(field=>field.source),['status','time'])
+ }finally{f.close()}
+})
+test('公众号自定义方案按软件、角色和场景覆盖默认，草稿与停用均不下发',()=>{
+ const f=setup(),{store,instance}=f;try{
+  const body={
     productId:'detla',role:'ADMIN',scenario:'new_order',name:'管理员 · 新订单',templateHint:'新订单待处理',
     fields:{thing1:'message',character_string2:'orderNo'},url:'https://client.example.com/order',status:'DRAFT'
-  },'owner')
+  }
+  const pick=rows=>rows.find(row=>row.role==='ADMIN'&&row.scenario==='new_order')
+  const claims=()=>JSON.parse(Buffer.from(store.reportVersion(store.management.identity(instance,'owner'),'1.0.0').project.payload,'base64url')).wechatTemplates
+  const created=store.management.saveWechatTemplateScheme(body,'owner')
   assert.equal(created.version,1);assert.equal(created.status,'DRAFT')
-  let report=store.reportVersion(store.management.identity(instance,'owner'),'1.0.0')
-  let project=JSON.parse(Buffer.from(report.project.payload,'base64url'))
-  assert.deepEqual(project.wechatTemplates,{version:1,schemes:[]})
-  const active=store.management.saveWechatTemplateScheme({...created,productId:'detla',role:'ADMIN',scenario:'new_order',name:'管理员 · 新订单',fields:{thing1:'message'},status:'ACTIVE'},'owner',created.id)
+  assert.equal(pick(store.management.wechatTemplateSchemes('detla')).id,created.id)
+  assert.equal(pick(claims().schemes),undefined)
+  assert.equal(claims().schemes.length,18)
+  assert.throws(()=>store.management.saveWechatTemplateScheme({...body,scenario:'order_status'},'owner',created.id),/不能更改/)
+  const active=store.management.saveWechatTemplateScheme({...body,fields:{thing1:'message'},status:'ACTIVE'},'owner',created.id)
   assert.equal(active.version,2)
-  report=store.reportVersion(store.management.identity(instance,'owner'),'1.0.0')
-  project=JSON.parse(Buffer.from(report.project.payload,'base64url'))
-  assert.equal(project.wechatTemplates.schemes.length,1);assert.equal(project.wechatTemplates.schemes[0].fields.thing1,'message')
-  assert.equal(project.wechatTemplates.schemes[0].templateId,undefined)
+  const published=pick(claims().schemes)
+  assert.equal(published.id,active.id)
+  assert.equal(published.source,'CUSTOM')
+  assert.deepEqual(published.fields,{thing1:'message'})
+  assert.equal(published.url,body.url)
+  assert.equal(published.templateId,undefined)
+  assert.equal(published.fieldSuggestions,undefined)
   assert.throws(()=>store.management.saveWechatTemplateScheme({productId:'detla',role:'ADMIN',scenario:'new_order',name:'重复',fields:{thing1:'message'}},'owner'),/已经有模板方案/)
   assert.throws(()=>store.management.saveWechatTemplateScheme({productId:'detla',role:'ADMIN',scenario:'order_status',name:'非法字段',fields:{bad_field:'message'}},'owner'),/不是微信官方支持的类型/)
+  const disabled=store.management.saveWechatTemplateScheme({...body,fields:undefined,status:'DISABLED'},'owner',created.id)
+  assert.equal(disabled.version,3)
+  assert.equal(pick(store.management.wechatTemplateSchemes('detla')).status,'DISABLED')
+  assert.equal(pick(claims().schemes),undefined)
+  assert.throws(()=>store.management.saveWechatTemplateScheme({...body,fields:{},status:'ACTIVE'},'owner',created.id),/模板字段映射须为/)
+  store.management.deleteWechatTemplateScheme(created.id,'owner')
+  assert.equal(pick(claims().schemes).source,'DEFAULT')
+  store.management.saveProduct(null,{id:'other',name:'其他平台',kind:'WEB'},'owner')
+  store.management.saveWechatTemplateScheme({...body,productId:'other',status:'ACTIVE'},'owner')
+  assert.equal(pick(claims().schemes).source,'DEFAULT')
+  assert.equal(store.management.clientWechatTemplates('other').schemes.length,1)
  }finally{f.close()}
 })
 test('a test message accepts comma or semicolon recipient lists and removes duplicate addresses',()=>{

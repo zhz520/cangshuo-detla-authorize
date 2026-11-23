@@ -21,7 +21,7 @@ store.updateModule('advanced_income_reports',{priceCents:9900,termDays:365,statu
 store.createEntitlement({instanceId:browserInstance,moduleId:'advanced_income_reports',validFrom:new Date().toISOString(),validUntil:new Date(Date.now()+30*86400000).toISOString(),enabled:true},'test')
 store.releaseService.create({version:'1.4.1',channel:'stable',notes:'隔离正式版说明 https://github.com/fixture/private',sourceUrl:'https://github.com/zhz520/cangshuo-detla/releases/tag/v1.4.1',items:[{id:'security',name:'安全更新',component:'backend',required:true},{id:'admin',name:'管理端',component:'admin',requires:['security']}]},'test')
 store.releaseService.create({version:'1.4.0',channel:'stable',notes:'跨端公开说明 https://github.com/fixture/private',sourceUrl:'https://github.com/zhz520/cangshuo-detla/releases/tag/v1.4.0',items:[{id:'security',name:'安全更新',component:'backend',required:true},{id:'admin',name:'管理端',component:'admin',requires:['security']}]},'test');store.releaseService.publish('detla','1.4.0','test')
-const server=createAuthorityServer(store,{staticDirectory:path.resolve('dist')});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port
+const server=createAuthorityServer(store,{staticDirectory:path.resolve(process.env.E2E_STATIC_DIR||'dist')});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port
 const cases=[
  {name:'PC-Chrome',engine:chromium,options:{viewport:{width:1440,height:900}}},
  {name:'Android-Chrome',engine:chromium,options:devices['Pixel 7']},
@@ -45,9 +45,59 @@ try{
    assert.equal(dataRequests,0,item.name+' must not request operator data before authentication')
    await page.getByRole('textbox').first().fill('owner');await page.locator('input[type=password]').fill('Browser-test-only-2026');await page.getByRole('button',{name:'登录运营后台'}).click();await page.getByRole('heading',{name:'运营概览',exact:true}).waitFor()
    if(item.name==='PC-Chrome'){const icons=await page.locator('.stat-icon').evaluateAll(nodes=>nodes.map(node=>{const outer=node.getBoundingClientRect(),svg=node.querySelector('svg')?.getBoundingClientRect();return !!svg&&svg.left>=outer.left-.5&&svg.top>=outer.top-.5&&svg.right<=outer.right+.5&&svg.bottom<=outer.bottom+.5}));assert.equal(icons.length,4);assert.equal(icons.every(Boolean),true);const motion=await page.evaluate(()=>({card:getComputedStyle(document.querySelector('.stats article')).animationName,line:getComputedStyle(document.querySelector('.trend-line')).animationName,donut:getComputedStyle(document.querySelector('.donut-chart')).animationName}));assert.equal(motion.card,'sx-overview-in');assert.equal(motion.line,'sx-line-draw');assert.equal(motion.donut,'sx-donut-in');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false);await page.getByRole('button',{name:/立即开通/}).click();await page.getByRole('heading',{name:'项目管理',exact:true,level:1}).waitFor();const projectDialog=page.getByRole('dialog');await projectDialog.waitFor();assert.match(await projectDialog.textContent(),/项目设置与续期/);await projectDialog.getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'运营概览',exact:true}).click();await page.getByRole('heading',{name:'运营概览',exact:true,level:1}).waitFor()}
-   if(item.name==='PC-Chrome'){const expected=['运营概览','客户管理','项目管理','实例接入','软件中心','功能与定价','客户功能','实名用量账户','购买订单','授权管理','版本发布','服务组发布','支付设置','短信服务','邮件通知','操作记录','在线客服'];const labels=(await page.locator('.nav-scroll button').allTextContents()).map(value=>value.trim());labels.push((await page.locator('.aside-quick button').textContent()).trim());assert.deepEqual(labels,expected);const sidebar=page.locator('.shell > aside');await page.getByRole('button',{name:'收起侧栏',exact:true}).click();await expect.poll(async()=>Math.round((await sidebar.boundingBox()).width)).toBe(76);await page.getByRole('button',{name:'展开侧栏',exact:true}).click();await expect.poll(async()=>Math.round((await sidebar.boundingBox()).width)).toBe(228)}
-   async function navigate(name){if(item.engine===webkit){await page.evaluate(target=>{const button=[...document.querySelectorAll('.nav-scroll button, .aside-quick button')].find(node=>node.textContent.trim()===target);if(!button)throw new Error('missing navigation button: '+target);button.click()},name)}else{if(item.options.viewport?.width<901||item.options.isMobile){const toggle=page.getByRole('button',{name:'打开菜单',exact:true});if(await toggle.isVisible())await toggle.click()}const target=page.getByRole('button',{name,exact:true});await target.click()}await page.getByRole('heading',{name,exact:true,level:1}).waitFor();const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2);assert.equal(overflow,false,item.name+' '+name+' horizontal overflow')}
-   if(item.engine===webkit){for(const name of ['运营概览','客户管理','项目管理','实例接入','软件中心','功能与定价','客户功能','实名用量账户','购买订单','授权管理','版本发布','服务组发布','支付设置','短信服务','邮件通知','操作记录','在线客服'])await navigate(name);await page.screenshot({path:path.join(output,item.name+'-layout-smoke.png'),fullPage:true,animations:'disabled'});assert.equal(errors.length,0,errors.join('\n'));assert.deepEqual(external,[],item.name+' must not load public notes or assets from GitHub');results.push({name:item.name,passed:true,checks:['webkit-login','webkit-page-navigation','webkit-layout-overflow','webkit-console-errors']});console.log(item.name+' layout smoke passed');continue}
+   const menu=page.getByRole('navigation',{name:'运营菜单'})
+   const toggle=page.getByRole('button',{name:'打开菜单',exact:true})
+   if(item.name==='PC-Chrome'){
+     const expected=[
+       ['工作台',['运营概览','在线客服','操作记录']],
+       ['客户与项目',['客户管理','项目管理','实例接入']],
+       ['产品与授权',['软件中心','功能与定价','客户功能','授权管理']],
+       ['订单与支付',['购买订单','支付设置']],
+       ['服务接入',['微信开放平台','公众号模板','短信服务','实名用量账户','邮件通知']],
+       ['版本与发布',['版本发布','服务组发布']]
+     ]
+     for(const [name,items] of expected)assert.deepEqual((await menu.getByRole('region',{name,exact:true}).getByRole('button').allTextContents()).map(label=>label.trim()),items)
+     const sidebar=page.locator('.shell > aside')
+     await page.getByRole('button',{name:'收起侧栏',exact:true}).click()
+     await expect.poll(async()=>Math.round((await sidebar.boundingBox()).width)).toBe(76)
+     await expect(menu.getByRole('button',{name:'在线客服',exact:true})).toBeVisible()
+     await page.getByRole('button',{name:'展开侧栏',exact:true}).click()
+     await expect.poll(async()=>Math.round((await sidebar.boundingBox()).width)).toBe(228)
+     const notifications=page.getByRole('button',{name:'最近操作通知'})
+     await notifications.click()
+     await expect(page.locator('.notifications-panel')).toBeVisible()
+     await page.keyboard.press('Escape')
+     await expect(page.locator('.notifications-panel')).toHaveCount(0)
+     await page.emulateMedia({reducedMotion:'reduce'})
+     assert.ok(await sidebar.evaluate(node=>getComputedStyle(node).transitionDuration.split(',').every(time=>parseFloat(time)<0.01)))
+     await page.emulateMedia({reducedMotion:'no-preference'})
+   }
+   if(await toggle.isVisible()){
+     await toggle.click()
+     await expect(menu.getByRole('button',{name:'运营概览',exact:true})).toBeFocused()
+     await expect(page.locator('.workspace')).toHaveAttribute('inert','')
+     await page.keyboard.press('Escape')
+     await expect(toggle).toBeFocused()
+     await expect(page.locator('#operator-sidebar')).toHaveAttribute('inert','')
+   }
+   async function navigate(name){
+     if(await toggle.isVisible())await toggle.click()
+     await menu.getByRole('button',{name,exact:true}).click()
+     await page.getByRole('heading',{name,exact:true,level:1}).waitFor()
+     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2)
+     assert.equal(overflow,false,item.name+' '+name+' horizontal overflow')
+   }
+   await navigate('公众号模板')
+   await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)
+   await expect(page).toHaveURL(/#wechatTemplates$/)
+   await navigate('微信开放平台')
+   await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)
+   await expect(page).toHaveURL(/#wechatOpenPlatform$/)
+   await page.goBack()
+   await expect(page.getByRole('heading',{name:'公众号模板',exact:true,level:1})).toBeVisible()
+   await page.goForward()
+   await expect(page.getByRole('heading',{name:'微信开放平台',exact:true,level:1})).toBeVisible()
+   if(item.engine===webkit){for(const name of ['运营概览','客户管理','项目管理','实例接入','软件中心','功能与定价','客户功能','实名用量账户','购买订单','授权管理','版本发布','服务组发布','支付设置','短信服务','邮件通知','操作记录','在线客服'])await navigate(name);await expect(page.locator('.nav-backdrop')).toHaveCount(0);await expect(page.locator('#operator-sidebar')).toBeHidden();await page.screenshot({path:path.join(output,item.name+'-layout-smoke.png'),fullPage:true,animations:'disabled'});assert.equal(errors.length,0,errors.join('\n'));assert.deepEqual(external,[],item.name+' must not load public notes or assets from GitHub');results.push({name:item.name,passed:true,checks:['webkit-login','webkit-page-navigation','webkit-layout-overflow','webkit-console-errors']});console.log(item.name+' layout smoke passed');continue}
    await navigate('客户管理');await dataRows().first().getByRole('button',{name:'编辑',exact:true}).click();await page.getByRole('dialog').waitFor();const dialog=await page.getByRole('dialog').boundingBox();assert(dialog.x>=0&&dialog.x+dialog.width<=(await page.evaluate(()=>innerWidth))+2,item.name+' dialog overflow');await page.screenshot({path:path.join(output,item.name+'-customer.png'),fullPage:true,animations:'disabled'});await page.getByRole('button',{name:'取消',exact:true}).click()
    for(const name of ['软件中心','项目管理','实例接入','在线客服','服务组发布','实名用量账户','短信服务','邮件通知','功能与定价','客户功能','购买订单','授权管理','版本发布','支付设置','操作记录'])await navigate(name)
    if(item.name==='PC-Chrome'){
