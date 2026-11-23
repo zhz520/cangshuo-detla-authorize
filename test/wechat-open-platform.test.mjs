@@ -8,16 +8,21 @@ import { WechatOpenPlatform } from '../server/wechat-open-platform.mjs'
 
 const origin = 'https://authority.example'
 const appId = 'wx0011223344556677', authorizer = 'wx8899aabbccddeeff'
+const originalId = 'gh_fixture001', secondAuthorizer = 'wx1111111111111111'
 const token = 'fixtureToken76', appSecret = 'sample-component-secret'
 const aesKey = randomBytes(32)
 const settings = { appId, appSecret, token, aesKey:aesKey.toString('base64').slice(0,-1), enabled:true }
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 
 function event(inner, at = Date.now()) {
-  const plain = Buffer.from('<xml><AppId>' + appId + '</AppId><CreateTime>' + Math.floor(at / 1000) + '</CreateTime>' + inner + '</xml>')
+  return envelope('<xml><AppId>' + appId + '</AppId><CreateTime>' + Math.floor(at / 1000) + '</CreateTime>' + inner + '</xml>')
+}
+
+function envelope(xml, receiveId = appId) {
+  const plain = Buffer.from(xml)
   const length = Buffer.alloc(4)
   length.writeUInt32BE(plain.length)
-  const raw = Buffer.concat([randomBytes(16),length,plain,Buffer.from(appId)])
+  const raw = Buffer.concat([randomBytes(16),length,plain,Buffer.from(receiveId)])
   const pad = 32 - (raw.length % 32)
   const cipher = createCipheriv('aes-256-cbc',aesKey,aesKey.subarray(0,16))
   cipher.setAutoPadding(false)
@@ -61,7 +66,7 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
       assert.equal(body.authorization_code,'queryauthcode@@@fixture_01')
       return Response.json({authorization_info:{authorizer_appid:authorizer,authorizer_refresh_token:'test-refresh'}})
     }
-    if (action==='api_get_authorizer_info') return Response.json({authorizer_info:{nick_name:'测试号',service_type_info:{id:2}}})
+    if (action==='api_get_authorizer_info') return Response.json({authorizer_info:{nick_name:'测试号',user_name:originalId,service_type_info:{id:2}}})
     if (action==='api_authorizer_token') {
       assert.equal(body.authorizer_refresh_token,'test-refresh')
       return Response.json({authorizer_access_token:'test-access',authorizer_refresh_token:'rotated-refresh',expires_in:7200})
@@ -83,6 +88,8 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.equal(saved.status,200)
   const safe=await saved.json()
   assert.equal(safe.callbackUrl,origin+'/api/wechat/open-platform/events')
+  assert.equal(safe.messageCallbackUrl,origin+'/api/wechat/open-platform/messages/$APPID$')
+  assert.equal(safe.messageReceivedAt,null)
   assert.equal(safe.ready,false)
   for (const value of [appSecret,token,settings.aesKey]) assert.ok(!JSON.stringify(safe).includes(value))
   assert.notEqual(wx.row().secret_cipher,appSecret)
@@ -98,6 +105,13 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.equal((await signed(a,'status',{},b.license)).status,403)
   const payload=event('<InfoType>component_verify_ticket</InfoType><ComponentVerifyTicket>fixture-ticket</ComponentVerifyTicket>')
   const push=(data)=>fetch(base+'/api/wechat/open-platform/events?'+data.query,{method:'POST',headers:{'content-type':'application/xml'},body:data.raw})
+  const postMessage=(app, data)=>fetch(base+'/api/wechat/open-platform/messages/'+app+'?'+data.query,
+    {method:'POST',headers:{'content-type':'application/xml'},body:data.raw})
+  const sample='<xml><ToUserName><![CDATA['+originalId+']]></ToUserName><CreateTime>'+Math.floor(timer/1000)+
+    '</CreateTime><MsgType><![CDATA[text]]></MsgType><Content>test-visible-only-in-transport</Content></xml>'
+  const message=envelope(sample)
+  assert.equal(await (await postMessage(authorizer,message)).text(),'success')
+  assert.equal(wx.settings().messageReceivedAt,null)
   const wrong=new URLSearchParams(payload.query);wrong.set('msg_signature','0'.repeat(40))
   assert.equal((await push({...payload,query:wrong})).status,403)
   assert.equal(await (await push(payload)).text(),'success')
@@ -125,6 +139,23 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.equal((await fetch(base+first.path,{headers:{cookie:first.browserCookie}})).status,403)
   const status=await signed(a,'progress',{state:first.attempt.state})
   assert.deepEqual(await status.json(),{status:'AUTHORIZED',account:{appId:authorizer,name:'测试号'}})
+  // The unsigned path can be changed by a caller; bind it to the
+  // authenticated WeChat original account ID, not the tenant in that path.
+  store.db.prepare("INSERT INTO wechat_open_accounts VALUES(?,?,?,?,'ACTIVE','',?)")
+    .run(secondAuthorizer,b.id,appId,'第二测试号',Math.floor(timer/1000))
+  store.db.prepare("INSERT INTO wechat_open_message_routes(app_id,original_id) VALUES(?,?)").run(secondAuthorizer,'gh_second_test')
+  assert.equal((await postMessage(secondAuthorizer,message)).status,403)
+  assert.equal((await postMessage(authorizer,{...message,query:wrong})).status,403)
+  assert.equal((await postMessage(authorizer,envelope(sample,secondAuthorizer))).status,403)
+  assert.equal((await postMessage('invalid',message)).status,404)
+  assert.equal(await (await postMessage(authorizer,message)).text(),'success')
+  const received=wx.settings().messageReceivedAt
+  assert.ok(received)
+  timer += 1000
+  assert.equal(await (await postMessage(authorizer,message)).text(),'success')
+  assert.equal(wx.settings().messageReceivedAt,received)
+  assert.equal(store.db.prepare("SELECT last_received_at FROM wechat_open_message_routes WHERE app_id=?").get(secondAuthorizer).last_received_at,0)
+  assert.equal((await (await fetch(base+configRoute,{headers:{cookie}})).text()).includes('test-visible-only-in-transport'),false)
   assert.equal((await signed(b,'token',{appId:authorizer})).status,403)
   assert.deepEqual(await (await signed(a,'token',{appId:authorizer})).json(),{accessToken:'test-access'})
   assert.deepEqual(await (await signed(a,'token',{appId:authorizer})).json(),{accessToken:'test-access'})
@@ -137,6 +168,8 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   const revoked=event('<InfoType>unauthorized</InfoType><AuthorizerAppid>'+authorizer+'</AuthorizerAppid>',timer+2000)
   assert.equal(await (await push(revoked)).text(),'success')
   assert.equal((await signed(a,'token',{appId:authorizer})).status,403)
+  assert.equal(await (await postMessage(authorizer,message)).text(),'success')
+  assert.equal(wx.settings().messageReceivedAt,null)
   timer += 61*60000
   assert.equal(wx.status().ready,false)
   assert.equal((await (await fetch(base+configRoute,{headers:{cookie}})).json()).ready,false)

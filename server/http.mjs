@@ -11,7 +11,7 @@ import { Support } from './support.mjs'
 import { UsageBilling } from './usage.mjs'
 import { IdentityVerificationService } from './identity.mjs'
 import { IdentityProviderSettings } from './identity-provider-settings.mjs'
-import { WechatOpenPlatform } from './wechat-open-platform.mjs'
+import { WechatOpenPlatform, wechatMessagePrefix } from './wechat-open-platform.mjs'
 import { IdentityPackageService } from './identity-packages.mjs'
 import { IdentityPackagePaymentService } from './identity-payments.mjs'
 import { SmsService } from './sms.mjs'
@@ -56,16 +56,21 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
     const json = (data, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(data)) }
     try {
       const url = new URL(request.url, 'http://localhost'), route = url.pathname, method = request.method
-      if (route === '/api/wechat/open-platform/events' && method === 'POST') {
+      const wxPlatformEvent = route === '/api/wechat/open-platform/events'
+      const wxAccountMessage = route.startsWith(wechatMessagePrefix)
+      if ((wxPlatformEvent || wxAccountMessage) && method === 'POST') {
+        const accountAppId = route.slice(wechatMessagePrefix.length)
+        if (wxAccountMessage && !/^wx[A-Za-z0-9]{16}$/.test(accountAppId)) fail('公众号回调路径无效',404)
         const chunks = []
         let size = 0
         for await (const chunk of request.iterator({ destroyOnReturn:false })) {
           size += chunk.length
-          if (size > 65536) fail('微信事件过大',413)
+          if (size > (wxPlatformEvent ? 65536 : 262144)) fail('微信事件过大',413)
           chunks.push(chunk)
         }
+        const xml = Buffer.concat(chunks).toString('utf8')
         response.setHeader('Content-Type','text/plain; charset=utf-8')
-        return response.end(wechat.handleEvent(Buffer.concat(chunks).toString('utf8'),url.searchParams))
+        return response.end(wxPlatformEvent ? wechat.handleEvent(xml,url.searchParams) : wechat.receiveMessage(accountAppId,xml,url.searchParams))
       }
       const wxBrowser = /^\/api\/wechat\/open-platform\/(launch|complete)\/([A-Za-z0-9_-]{43})$/.exec(route)
       if (wxBrowser && method === 'GET') {

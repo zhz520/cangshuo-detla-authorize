@@ -20,12 +20,14 @@
       <el-button v-else-if="!loading" @click="load">重新读取</el-button>
       <dl v-if="loaded && status.originConfigured" class="open-details">
         <dt>授权发起页域名</dt><dd>{{ status.authorizationDomain }}</dd>
-        <dt>授权事件接收 URL</dt><dd><code>{{ status.callbackUrl }}</code> <el-button link @click="copyUrl">复制</el-button></dd>
+        <dt>授权事件接收配置</dt><dd><code>{{ status.callbackUrl }}</code> <el-button link aria-label="复制授权事件接收地址" @click="copyUrl(status.callbackUrl)">复制</el-button></dd>
+        <dt>消息与事件接收配置</dt><dd><code>{{ status.messageCallbackUrl }}</code> <el-button link aria-label="复制消息与事件接收地址" @click="copyUrl(status.messageCallbackUrl)">复制</el-button></dd>
         <dt>最近收到微信票据</dt><dd>{{ status.ticketReceivedAt ? new Date(status.ticketReceivedAt).toLocaleString('zh-CN') : '尚未收到' }}</dd>
+        <dt>最近收到公众号事件</dt><dd>{{ status.messageReceivedAt ? new Date(status.messageReceivedAt).toLocaleString('zh-CN') : '尚未收到' }}</dd>
       </dl>
       <p v-if="loaded && !status.originConfigured" role="alert">需在授权中心部署配置 AUTHORITY_PUBLIC_URL（公网 HTTPS 根地址）。</p>
       <p v-else-if="loaded && status.enabled && !status.ready" role="status">{{ status.reason }}</p>
-      <p v-else-if="loaded">请在微信开放平台配置上述域名及回调，并开通所需公众号权限。微信推送验证票据后，客户即可发起扫码。</p>
+      <p v-if="loaded && status.originConfigured">微信表单已选 HTTPS 时，输入地址时去掉开头的 https://；消息回调中的 <code>$APPID$</code> 原样保留。</p>
     </div>
   </section>
 </template>
@@ -59,8 +61,8 @@ async function save() {
   } catch (error) { ElMessage.error(error.message) }
   finally { saving.value=false }
 }
-async function copyUrl() {
-  try { await navigator.clipboard.writeText(status.callbackUrl); ElMessage.success('回调地址已复制') }
+async function copyUrl(url) {
+  try { await navigator.clipboard.writeText(url); ElMessage.success('回调地址已复制') }
   catch { ElMessage.warning('复制失败，请手动复制') }
 }
 onMounted(load)

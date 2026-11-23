@@ -3,10 +3,12 @@ import { fail } from './store.mjs'
 import { open, seal } from './sms.mjs'
 
 const idPattern = /^wx[a-zA-Z0-9]{16}$/
+const originalIdPattern = /^gh_[A-Za-z0-9_]{1,64}$/
 const statePattern = /^[A-Za-z0-9_-]{43}$/
 const hash = value => createHash('sha256').update(value).digest('hex')
 const expires = (now, seconds) => now + Math.max(0, Number(seconds) - 120) * 1000
 const eventPath = '/api/wechat/open-platform/events'
+export const wechatMessagePrefix = '/api/wechat/open-platform/messages/'
 const callbackPath = '/api/wechat/open-platform/complete'
 const launchPath = '/api/wechat/open-platform/launch'
 const feature = 'official_wechat_notifications'
@@ -70,15 +72,25 @@ export class WechatOpenPlatform {
         name TEXT NOT NULL, status TEXT NOT NULL, refresh_cipher TEXT NOT NULL, event_time INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS wechat_open_revocations (app_id TEXT PRIMARY KEY, event_time INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS wechat_open_message_routes (
+        app_id TEXT PRIMARY KEY REFERENCES wechat_open_accounts(app_id) ON DELETE CASCADE,
+        original_id TEXT NOT NULL UNIQUE, last_event_at INTEGER NOT NULL DEFAULT 0,
+        last_received_at INTEGER NOT NULL DEFAULT 0
+      );
     `)
   }
 
   row() { return this.db.prepare('SELECT * FROM wechat_open_component WHERE id=1').get() }
   settings() {
     const row = this.row()
+    const last = row && this.db.prepare(`SELECT MAX(m.last_received_at) AS ts
+      FROM wechat_open_message_routes m JOIN wechat_open_accounts a ON a.app_id=m.app_id
+      WHERE a.component_id=? AND a.status='ACTIVE'`).get(row.app_id).ts
     return { enabled: row?.enabled === 1, appId: row?.app_id || '', secretSaved: Boolean(row?.secret_cipher),
       tokenSaved: Boolean(row?.token_cipher), aesKeySaved: Boolean(row?.aes_cipher), ticketReceivedAt: row?.ticket_time ? new Date(row.ticket_time * 1000).toISOString() : null,
       originConfigured: Boolean(this.origin), callbackUrl: this.origin ? this.origin + eventPath : '',
+      messageCallbackUrl: this.origin ? this.origin + wechatMessagePrefix + '$APPID$' : '',
+      messageReceivedAt: last ? new Date(last * 1000).toISOString() : null,
       authorizationDomain: this.origin ? new URL(this.origin).hostname : '', ...this.status() }
   }
   save(body, actor) {
@@ -147,12 +159,41 @@ export class WechatOpenPlatform {
             DO UPDATE SET event_time=MAX(event_time,excluded.event_time)`).run(appId, at)
           const revoked = this.db.prepare(`UPDATE wechat_open_accounts SET status='REVOKED',refresh_cipher='',event_time=?
             WHERE component_id=? AND app_id=? AND event_time<=? AND status='ACTIVE'`).run(at, config.appId, appId, at)
-          if (revoked.changes) this.store.audit('wechat', 'REVOKE_WECHAT_OPEN_ACCOUNT', appId)
+          if (revoked.changes) {
+            this.db.prepare('DELETE FROM wechat_open_message_routes WHERE app_id=?').run(appId)
+            this.store.audit('wechat', 'REVOKE_WECHAT_OPEN_ACCOUNT', appId)
+          }
         })
         this.accountCache?.delete(appId)
         break
       }
     }
+    return 'success'
+  }
+
+  receiveMessage(appId, raw, query) {
+    if (!idPattern.test(appId)) fail('公众号回调路径无效', 404)
+    const config = this.config()
+    const xml = decryptOpenPlatformEvent(raw, query, config, this.now())
+    const receiver = xmlField(xml, 'ToUserName')
+    const type = xmlField(xml, 'MsgType')
+    const at = Number(xmlField(xml, 'CreateTime'))
+    const now = Math.floor(this.now() / 1000)
+    if (!originalIdPattern.test(receiver) || !/^[A-Za-z_]{1,32}$/.test(type) ||
+        !Number.isSafeInteger(at) || at <= 0 || at > now + 600) fail('微信消息字段无效', 400)
+    // A provider validation push may precede a tenant's authorization. Ack it
+    // without assigning an owner or retaining any personal data.
+    const route = config.enabled && this.db.prepare(`SELECT a.instance_id, m.original_id
+      FROM wechat_open_accounts a JOIN wechat_open_message_routes m ON a.app_id=m.app_id
+      WHERE a.app_id=? AND a.component_id=? AND a.status='ACTIVE'`).get(appId,config.appId)
+    if (!route) return 'success'
+    // The request path isn't included in WeChat's message signature. Bind it
+    // to the recipient inside the encrypted payload before recording receipt.
+    if (route.original_id !== receiver) fail('微信消息公众号与接收路径不匹配', 403)
+    this.assertEntitled(route.instance_id)
+    // A replay or late event must not move the health timestamp forward.
+    this.db.prepare(`UPDATE wechat_open_message_routes SET last_event_at=?,last_received_at=?
+      WHERE app_id=? AND last_event_at<?`).run(at,now,appId,at)
     return 'success'
   }
 
@@ -256,6 +297,7 @@ export class WechatOpenPlatform {
       if (!meta.authorizer_info || !Object.hasOwn(meta.authorizer_info, 'service_type_info'))
         fail('仅支持授权微信公众号', 409)
       const name = String(meta.authorizer_info.nick_name || appId).trim().slice(0, 80) || appId
+      const originalId = String(meta.authorizer_info.user_name || '')
       this.assertEntitled(row.instance_id)
       this.store.transaction(() => {
         if (this.row()?.revision !== config.revision || row.expires_at <= this.now()) fail('授权会话已失效，请重新发起', 409)
@@ -267,6 +309,12 @@ export class WechatOpenPlatform {
         this.db.prepare(`INSERT INTO wechat_open_accounts VALUES(?,?,?,?,'ACTIVE',?,?) ON CONFLICT(app_id)
           DO UPDATE SET name=excluded.name,status='ACTIVE',refresh_cipher=excluded.refresh_cipher,event_time=excluded.event_time`)
           .run(appId,row.instance_id,config.appId,name,seal(info.authorizer_refresh_token,this.key),eventTime)
+        if (originalIdPattern.test(originalId)) {
+          this.db.prepare(`INSERT INTO wechat_open_message_routes(app_id,original_id) VALUES(?,?)
+            ON CONFLICT(app_id) DO UPDATE SET original_id=excluded.original_id,
+            last_event_at=0,last_received_at=0
+            WHERE wechat_open_message_routes.original_id<>excluded.original_id`).run(appId,originalId)
+        }
         this.db.prepare("UPDATE wechat_open_attempts SET status='AUTHORIZED',authorizer_id=?,pre_code_cipher='' WHERE id=?").run(appId,state)
         this.store.audit('client', 'BIND_WECHAT_OPEN_ACCOUNT', appId, { instanceId:row.instance_id })
       })

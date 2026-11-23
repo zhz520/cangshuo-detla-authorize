@@ -6,6 +6,7 @@ import {chromium,webkit,devices} from 'playwright'
 import {expect} from 'playwright/test'
 import {AuthorityStore} from '../server/store.mjs'
 import {createAuthorityServer} from '../server/http.mjs'
+import {WechatOpenPlatform} from '../server/wechat-open-platform.mjs'
 
 const output=path.resolve(process.env.E2E_OUTPUT||'D:/CodexData/temp/detla-entitlement/authority-browser')
 if(process.platform==='win32')assert(/^D:[\\/]/i.test(output),'Artifacts must remain on D:');mkdirSync(output,{recursive:true})
@@ -21,7 +22,8 @@ store.updateModule('advanced_income_reports',{priceCents:9900,termDays:365,statu
 store.createEntitlement({instanceId:browserInstance,moduleId:'advanced_income_reports',validFrom:new Date().toISOString(),validUntil:new Date(Date.now()+30*86400000).toISOString(),enabled:true},'test')
 store.releaseService.create({version:'1.4.1',channel:'stable',notes:'隔离正式版说明 https://github.com/fixture/private',sourceUrl:'https://github.com/zhz520/cangshuo-detla/releases/tag/v1.4.1',items:[{id:'security',name:'安全更新',component:'backend',required:true},{id:'admin',name:'管理端',component:'admin',requires:['security']}]},'test')
 store.releaseService.create({version:'1.4.0',channel:'stable',notes:'跨端公开说明 https://github.com/fixture/private',sourceUrl:'https://github.com/zhz520/cangshuo-detla/releases/tag/v1.4.0',items:[{id:'security',name:'安全更新',component:'backend',required:true},{id:'admin',name:'管理端',component:'admin',requires:['security']}]},'test');store.releaseService.publish('detla','1.4.0','test')
-const server=createAuthorityServer(store,{staticDirectory:path.resolve(process.env.E2E_STATIC_DIR||'dist')});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port
+const wechat=new WechatOpenPlatform(store,null,{origin:'https://authority.example'})
+const server=createAuthorityServer(store,{wechat,staticDirectory:path.resolve(process.env.E2E_STATIC_DIR||'dist')});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port
 const cases=[
  {name:'PC-Chrome',engine:chromium,options:{viewport:{width:1440,height:900}}},
  {name:'Android-Chrome',engine:chromium,options:devices['Pixel 7']},
@@ -93,6 +95,10 @@ try{
    await navigate('微信开放平台')
    await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)
    await expect(page).toHaveURL(/#wechatOpenPlatform$/)
+   await expect(page.getByText('https://authority.example/api/wechat/open-platform/events',{exact:true})).toBeVisible()
+   await expect(page.getByText('https://authority.example/api/wechat/open-platform/messages/$APPID$',{exact:true})).toBeVisible()
+   await expect(page.getByRole('button',{name:'复制消息与事件接收地址'})).toBeVisible()
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2),false,item.name+' callback URL overflow')
    await page.goBack()
    await expect(page.getByRole('heading',{name:'公众号模板',exact:true,level:1})).toBeVisible()
    await page.goForward()
