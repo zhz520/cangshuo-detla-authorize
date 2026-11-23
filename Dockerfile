@@ -4,6 +4,7 @@ COPY package*.json ./
 RUN npm ci
 COPY index.html support.html vite.config.js ./
 COPY src ./src
+COPY server/presentation/motion-v1.css ./server/presentation/motion-v1.css
 RUN npm run build
 
 FROM node:24-bookworm-slim AS runtime-deps

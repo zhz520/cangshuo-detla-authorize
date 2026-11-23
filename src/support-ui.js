@@ -1,3 +1,4 @@
+import '../server/presentation/motion-v1.css'
 import { createApp } from 'vue'
 import SupportChat from './SupportChat.vue'
 export function mountSupport(slug,agent) {

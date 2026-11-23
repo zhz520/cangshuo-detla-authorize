@@ -1,38 +1,15 @@
 <template>
-  <div v-if="!ready" class="boot" role="status"><template v-if="bootError"><p role="alert">{{ bootError }}</p><el-button type="primary" @click="connect">重新连接</el-button></template><template v-else>正在连接运营中心…</template></div>
-  <main v-else-if="!loggedIn" class="login-page">
+  <div v-if="!ready" class="boot" :class="{ failed:bootError }" role="status"><template v-if="bootError"><p role="alert">{{ bootError }}</p><el-button type="primary" @click="connect">重新连接</el-button></template><template v-else>正在连接运营中心…</template></div>
+  <main v-else-if="!loggedIn" class="login-page" data-motion-enter>
     <div class="login-arches" aria-hidden="true"><span class="arch-a"></span><span class="arch-b"></span></div>
     <section class="login-visual"><div class="login-brand"><div class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg></div><span><strong>沧烁授权中心</strong><small>运营控制面</small></span></div><div class="login-statement"><h2>一站式授权与运营管理平台</h2><p>客户管理 · 授权签发 · 功能配置 · 运营统计</p></div><footer><i></i>独立部署 · 安全访问</footer></section>
     <section class="login-card"><div class="login-card-head"><h1>欢迎登录</h1><p>沧烁授权中心</p></div>
       <el-form label-position="top" @submit.prevent="login"><el-form-item><el-input v-model="credentials.username" aria-label="运营账号" placeholder="请输入账号" autocomplete="username"><template #prefix><svg class="field-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 20c.6-3.4 2.8-5.2 6.5-5.2s5.9 1.8 6.5 5.2"/></svg></template></el-input></el-form-item><el-form-item><el-input v-model="credentials.password" aria-label="密码" placeholder="请输入密码" type="password" autocomplete="current-password" show-password><template #prefix><svg class="field-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></template></el-input></el-form-item><div class="login-options"><el-checkbox v-model="rememberLogin">记住登录账号</el-checkbox><button type="button" class="login-help" @click="forgotPassword">忘记密码？</button></div><el-button aria-label="登录运营后台" native-type="submit" type="primary" :loading="loginBusy" class="login-submit">登录 <span aria-hidden="true">→</span></el-button></el-form>
     </section>
   </main>
-  <div v-else class="shell" :class="{ 'is-collapsed': sidebarCollapsed }">
-    <Transition name="nav-fade">
-      <button v-if="menuOpen" type="button" class="nav-backdrop" aria-label="关闭菜单" tabindex="-1" @click="closeMobileNav()"/>
-    </Transition>
-    <aside id="operator-sidebar" :class="{ 'is-open': menuOpen }" :inert="mobileNav && !menuOpen">
-      <div class="brand">
-        <div class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg></div>
-        <div class="brand-copy"><strong>沧烁授权中心</strong></div>
-      </div>
-      <nav class="nav-scroll" aria-label="运营菜单">
-        <section v-for="group in navigationGroups" :key="group.id" class="nav-section" :aria-labelledby="'nav-group-'+group.id">
-          <h2 :id="'nav-group-'+group.id" class="nav-label">{{ group.name }}</h2>
-          <button v-for="item in group.items" :key="item.id" type="button"
-            :class="{ selected: page === item.id }" :aria-current="page === item.id ? 'page' : undefined"
-            :aria-label="item.name" :title="item.name" @click="go(item.id)">
-            <component :is="item.icon" aria-hidden="true"/><span>{{ item.name }}</span>
-          </button>
-        </section>
-      </nav>
-      <div class="aside-controls">
-        <button type="button" class="sidebar-collapse" :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" :aria-expanded="!sidebarCollapsed" @click="sidebarCollapsed=!sidebarCollapsed">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg><span>{{ sidebarCollapsed ? '展开菜单' : '收起菜单' }}</span>
-        </button>
-      </div>
-    </aside>
-    <div class="workspace" :inert="mobileNav && menuOpen"><header>
+  <AuthorityShell v-else :page="page" :menu-open="menuOpen" :mobile-nav="mobileNav" :sidebar-collapsed="sidebarCollapsed"
+    @navigate="go" @dismiss="closeMobileNav()" @toggle-collapse="sidebarCollapsed=!sidebarCollapsed">
+    <template #header><header>
       <div class="header-title">
         <button ref="menuToggle" type="button" class="menu-toggle" aria-label="打开菜单" aria-controls="operator-sidebar" :aria-expanded="menuOpen" @click="openMobileNav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         <span class="breadcrumb">{{ breadcrumbGroup }} /</span><strong>{{ title }}</strong>
@@ -80,10 +57,11 @@
           </Transition>
         </div>
       </div>
-    </header>
-      <section class="content" :class="{ 'overview-content': page==='overview' }" :aria-busy="busy">
-        <div class="page-heading"><div><h1 ref="heading" tabindex="-1">{{ title }}</h1><p class="muted">{{ currentPage.description }}</p></div><div class="actions"><el-button :loading="busy" @click="refresh">{{ busy?'加载中':'刷新' }}</el-button><el-button v-if="createActions[page]" type="primary" @click="open(createActions[page])">{{ createLabels[page] }}</el-button><el-button v-if="page==='licenses'" type="primary" @click="showPublicKey">查看验证公钥</el-button></div></div>
-        <el-alert v-if="dataError" class="data-error" :title="(loaded?'刷新失败，当前显示上次加载的数据：':'数据加载失败：')+dataError" type="error" :closable="false" show-icon/><div v-if="busy&&!loaded" class="page-loading" role="status">正在加载运营数据…</div>
+    </header></template>
+    <AuthorityViewport :page="page" :busy="busy">
+        <div class="page-heading"><div><h1 ref="heading" tabindex="-1">{{ title }}</h1><p class="muted">{{ currentPage.description }}</p></div><div class="actions"><el-button :loading="readFeedback && loaded" :disabled="busy" @click="refresh">{{ readFeedback?'加载中':'刷新' }}</el-button><el-button v-if="createActions[page]" type="primary" @click="open(createActions[page])">{{ createLabels[page] }}</el-button><el-button v-if="page==='licenses'" type="primary" @click="showPublicKey">查看验证公钥</el-button></div></div>
+        <el-alert v-if="dataError" class="data-error" :title="(loaded?'刷新失败，当前显示上次加载的数据：':'数据加载失败：')+dataError" type="error" :closable="false" show-icon/>
+        <div v-if="busy&&!loaded" class="initial-read"><div v-if="readFeedback" class="page-loading" role="status">正在加载运营数据…</div></div>
         <template v-if="loaded&&page==='overview'">
           <div class="stats">
             <article v-for="item in stats" :key="item.name" class="stat-card" @click="go(item.target)">
@@ -171,8 +149,8 @@
             </div>
           </section>
         </section>
-      </section>
-    </div>
+    </AuthorityViewport>
+    <template #overlays>
     <el-dialog v-model="dialog" :title="dialogTitle" width="min(580px,94vw)" destroy-on-close>
       <el-form label-position="top" @submit.prevent="save">
         <template v-if="kind==='customer'"><el-form-item label="客户编号"><el-input v-model="form.id" :disabled="editing" placeholder="如 742，须与客户系统配置一致"/></el-form-item><el-form-item label="客户名称"><el-input v-model="form.name" maxlength="80"/></el-form-item><el-form-item v-if="editing" label="客户状态"><el-select v-model="form.status"><el-option label="启用" value="ACTIVE"/><el-option label="停用" value="DISABLED"/></el-select><span class="muted">停用后不能再为该客户新增实例，已有项目数据保留。</span></el-form-item><el-form-item label="备注"><el-input v-model="form.note" type="textarea" maxlength="500"/></el-form-item></template>
@@ -186,7 +164,8 @@
       <template #footer><el-button @click="dialog=false">取消</el-button><el-button type="primary" :loading="saving" :disabled="kind==='order'&&(previewBusy||!orderQuote)" @click="save">{{ kind==='payment'?'已核对，确认收款':'保存' }}</el-button></template>
     </el-dialog>
     <el-dialog v-model="deliveryVisible" :title="deliveryType==='key'?'客户系统验证公钥':deliveryType==='identity'?'实例接入凭据':'授权交付内容'" width="min(720px,94vw)"><p class="muted">{{ deliveryType==='key'?'将公钥配置到客户系统。此处不包含签发私钥。':deliveryType==='identity'?'用于支持 cangshuo-instance-v1 的程序接入。电竞客户端功能商城需导入授权管理中的 delta-license-v1 功能授权文件。':'客户在功能商城导入完整 JSON 后，启用已授权模块。内容只适用于绑定的客户与实例。' }}</p><el-input :model-value="deliveryText" type="textarea" :rows="11" readonly/><template #footer><el-button @click="copyDelivery">复制内容</el-button><el-button type="primary" @click="downloadDelivery">下载{{ deliveryType==='key'?'公钥':deliveryType==='identity'?'接入凭据':'授权文件' }}</el-button></template></el-dialog>
-  </div>
+    </template>
+  </AuthorityShell>
 </template>
 
 <script setup>
@@ -199,15 +178,18 @@ import WechatTemplates from './WechatTemplates.vue'
 import { useRecords } from './records'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { User, Monitor, Document, CircleCheck } from '@element-plus/icons-vue'
-import { navigationGroups, navigationItems, pageById, pageFromHash } from './navigation.js'
+import AuthorityShell from './AuthorityShell.vue'
+import AuthorityViewport from './AuthorityViewport.vue'
+import { feedbackDelay, useReadFeedback } from './read-feedback.js'
+import { navigationItems, pageById, pageFromHash } from './navigation.js'
 
 function lazyPage(loader){
   return defineAsyncComponent({
     loader,
-    delay:120,
+    delay:feedbackDelay(),
     timeout:30000,
     loadingComponent:{render:()=>h('div',{class:'page-loading',role:'status'},'正在加载页面…')},
-    errorComponent:{render:()=>h('div',{class:'page-loading',role:'alert'},['页面资源加载失败，请检查网络。',h('button',{type:'button',onClick:()=>window.location.reload()},'重新加载')])}
+    errorComponent:{render:()=>h('div',{class:'page-load-error',role:'alert'},['页面资源加载失败，请检查网络。',h('button',{type:'button',onClick:()=>window.location.reload()},'重新加载')])}
   })
 }
 const Operations=lazyPage(()=>import('./Operations.vue'))
@@ -222,6 +204,7 @@ const menuOpen=ref(false), sidebarCollapsed=ref(false), searchOpen=ref(false), n
 const rememberedUsername=(()=>{try{return localStorage.getItem('authority:remember-username')||''}catch{return ''}})()
 const rememberLogin=ref(Boolean(rememberedUsername))
 const ready=ref(false),bootError=ref(''),loggedIn=ref(false),username=ref(''),csrf=ref(''),busy=ref(false),saving=ref(false),loginBusy=ref(false),logoutBusy=ref(false),page=ref('overview'),heading=ref(null),dataError=ref(''),loaded=ref(false)
+const readFeedback=useReadFeedback(busy)
 const operationsPages=['products','projects','payments','mail','releases'], operationsCreateRequest=ref(0)
 const credentials=reactive({username:rememberedUsername||'admin',password:''}),data=reactive({products:[],projects:[],paymentProviders:[],mailSettings:{},mailQueue:[],customers:[],instances:[],modules:[],entitlements:[],orders:[],licenses:[],releases:[],serviceGroups:[],sharedReleasePlans:[],wechatTemplateSchemes:[],audit:[]})
 const currentPage=computed(()=>pageById(page.value))
@@ -370,7 +353,7 @@ async function showPublicKey(){try{deliveryText.value=(await api('/public-key'))
 async function copyDelivery(){try{await navigator.clipboard.writeText(deliveryText.value);ElMessage.success('已复制')}catch{ElMessage.info('请手动选中并复制内容')}}
 function downloadDelivery(){const url=URL.createObjectURL(new Blob([deliveryText.value],{type:'text/plain;charset=utf-8'}));const anchor=document.createElement('a');anchor.href=url;anchor.download=deliveryName.value;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 async function publish(release){try{await ElMessageBox.confirm('请确认 GitHub Release 与说明已经核对。此操作发布版本信息，不执行客户服务器更新。','发布版本信息',{type:'info'});await api(`/releases/${encodeURIComponent(release.version)}/publish`,{method:'POST',body:{productId:release.product_id}});await refreshAfterWrite();ElMessage.success('版本信息已发布')}catch(error){if(error?.message)ElMessage.error(error.message)}}
-async function connect(){bootError.value='';try{const session=await api('/session');if(session.authenticated){loggedIn.value=true;username.value=session.username;csrf.value=session.csrf;await refresh()}ready.value=true}catch(error){bootError.value='运营服务连接失败：'+error.message}}
+async function connect(){bootError.value='';try{const session=await api('/session');if(session.authenticated){loggedIn.value=true;username.value=session.username;csrf.value=session.csrf;ready.value=true;await refresh()}ready.value=true}catch(error){bootError.value='运营服务连接失败：'+error.message}}
 function readPage(){page.value=pageFromHash(window.location.hash)}
 function selectedNavButton(){return document.querySelector('#operator-sidebar button[aria-current="page"]')}
 async function openMobileNav(){
@@ -398,23 +381,40 @@ function escapeMenu(event){
   }
   if(loggedIn.value&&!menuOpen.value&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();activateGlobalSearch()}
 }
-watch(page,async value=>{
+// Keep only UI positions and labelled controls, never field values or tenant records.
+const positions = new Map(), focusTargets = new Map()
+function rememberFocus(event) {
+  const el=event.target
+  if (!el.closest?.('[data-motion-page]') || !el.matches('input[aria-label],button[aria-label],select[aria-label]')) return
+  focusTargets.set(page.value,el.tagName+'[aria-label="'+CSS.escape(el.getAttribute('aria-label'))+'"]')
+}
+let originalScrollRestoration
+watch(page,async (value,previous)=>{
+  const fromHistory=window.location.hash==='#'+value
+  positions.set(previous,window.scrollY)
+  const restoreY=fromHistory ? positions.get(value)||0 : 0
   if(window.location.hash!=='#'+value)window.location.hash=value
   menuOpen.value=false
   closeHeaderPanels()
   dialog.value=false
   deliveryVisible.value=false
-  window.scrollTo(0,0)
   await nextTick()
+  if (value!==page.value) return
   if(!mobileNav.value)selectedNavButton()?.scrollIntoView({block:'nearest',inline:'nearest'})
-  heading.value?.focus({preventScroll:true})
+  const selector=fromHistory && focusTargets.get(value)
+  const focus=selector && document.querySelector('[data-motion-page]')?.querySelector(selector)
+  ;(focus || heading.value)?.focus({preventScroll:true})
+  window.scrollTo(0,restoreY)
 })
 watch(menuOpen,value=>document.body.classList.toggle('authority-nav-open',value))
 watch(()=>ready.value&&loggedIn.value,active=>{
   if(active&&!mobileNav.value)selectedNavButton()?.scrollIntoView({block:'nearest',inline:'nearest'})
 },{flush:'post'})
-watch(loggedIn,value=>{if(!value){dialog.value=false;deliveryVisible.value=false}})
+watch(loggedIn,value=>{if(!value){dialog.value=false;deliveryVisible.value=false;positions.clear();focusTargets.clear()}})
 onMounted(()=>{
+  originalScrollRestoration=window.history.scrollRestoration
+  window.history.scrollRestoration="manual"
+  document.addEventListener("focusin",rememberFocus)
   readPage()
   if(mobileNavQuery.addEventListener)mobileNavQuery.addEventListener('change',updateMobileNav)
   else mobileNavQuery.addListener(updateMobileNav)
@@ -424,6 +424,8 @@ onMounted(()=>{
   connect()
 })
 onUnmounted(()=>{
+  document.removeEventListener("focusin",rememberFocus)
+  window.history.scrollRestoration=originalScrollRestoration
   if(mobileNavQuery.removeEventListener)mobileNavQuery.removeEventListener('change',updateMobileNav)
   else mobileNavQuery.removeListener(updateMobileNav)
   window.removeEventListener('hashchange',readPage)

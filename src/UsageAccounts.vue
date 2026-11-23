@@ -1,5 +1,7 @@
 <template>
   <section class="workspace-page">
+    <ReadRegion :pending="loading" :loaded="readOnce" :error="readError" @retry="load"/>
+    <template v-if="readOnce">
     <section class="workspace-panel">
       <header class="workspace-panel-head">
         <div class="workspace-panel-title"><h2>实名供应商</h2><p>姓名与身份证号二要素核验</p></div>
@@ -42,11 +44,11 @@
         <div class="workspace-panel-title"><h2>实名核验服务账户</h2><p>授权权益与核验余额双重校验；余额、套餐和预占均可追溯。</p></div>
         <div class="workspace-panel-actions">
           <span class="panel-count">{{ rows.length }}<small>个实例</small></span>
-          <el-button :loading="loading" @click="load">刷新</el-button>
+          <el-button :disabled="loading" @click="load">刷新</el-button>
         </div>
       </header>
       <div class="workspace-table-body">
-        <el-table :data="rows" stripe v-loading="loading">
+        <el-table :data="rows" stripe :aria-busy="loading">
           <el-table-column prop="customer_name" label="客户" min-width="125" />
           <el-table-column label="实例" min-width="190"><template #default="{row}"><span>{{ row.instance_name }}</span><br/><small class="muted">{{ row.instance_id }}</small></template></el-table-column>
           <el-table-column label="计费" width="120"><template #default="{row}">{{ modeLabel(row.billing_mode) }}<br/><small class="muted">{{ money(row.unit_price_cents) }}/次</small></template></el-table-column>
@@ -84,6 +86,7 @@
         </el-table>
       </div>
     </section>
+    </template>
   </section>
 
   <el-dialog v-model="accountVisible" title="实名核验计费设置" width="min(560px,96vw)">
@@ -138,6 +141,7 @@
 </template>
 
 <script setup>
+import ReadRegion from './ReadRegion.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 const props = defineProps({ api: Function })
@@ -167,14 +171,17 @@ const metrics = computed(() => [
   { label: '已核验', value: rows.value.reduce((sum, row) => sum + Number(row.charged_count || 0), 0) + ' 次', detail: '已扣费请求' }
 ])
 const toCents = value => Math.round(Number(value) * 100)
+const readOnce = ref(false)
+const readError = ref('')
 async function load() {
   loading.value = true
+  readError.value = ''
   try {
     const [accounts, offers, settings] = await Promise.all([props.api('/usage/accounts'), props.api('/identity/packages'), props.api('/usage/provider')])
-    rows.value=accounts; packages.value=offers
+    rows.value=accounts; packages.value=offers; readOnce.value=true
     Object.assign(provider,{mode:'ALIYUN_CLOUD_AUTH',region:'ap-guangzhou'},settings,{token:'',secretKey:''})
   }
-  catch (error) { ElMessage.error(error.message) }
+  catch (error) { readError.value = error.message }
   finally { loading.value = false }
 }
 function switchProviderMode(mode) {

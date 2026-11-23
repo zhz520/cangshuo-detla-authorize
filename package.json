@@ -13,7 +13,8 @@
     "dev:server": "node --watch server/index.mjs",
     "build": "vite build",
     "test": "node --test test/*.test.mjs",
-    "test:browser": "node test/e2e-wechat-launch.mjs && node test/e2e.mjs",
+    "test:browser": "npm run test:browser:motion && node test/e2e-wechat-launch.mjs && node test/e2e.mjs",
+    "test:browser:motion": "node test/e2e-motion.mjs",
     "test:browser:feedback": "node test/e2e-feedback.mjs",
     "test:browser:mail": "node test/e2e-mail.mjs",
     "test:browser:support": "node test/e2e-support.mjs"

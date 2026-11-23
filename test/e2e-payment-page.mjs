@@ -58,6 +58,9 @@ try{
         assert.equal(oauthRequest?.searchParams.get('scope'),'snsapi_base')
       }else{
         await expect(page.getByRole('heading',{name:'功能授权收款'})).toBeVisible()
+        await expect(page.locator('main')).toHaveCSS('animation-name','authority-enter')
+        await page.emulateMedia({reducedMotion:'reduce'})
+        await expect(page.locator('main')).toHaveCSS('animation-name','none')
         await expect(page.getByText('¥99.00')).toBeVisible()
         await expect(page.locator('.scan svg')).toBeVisible()
         await expect(page.locator('#official-pay')).toHaveCount(0)

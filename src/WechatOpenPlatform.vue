@@ -6,7 +6,8 @@
         {{ !status.enabled ? '未启用' : status.ready ? '可扫码授权' : '尚未就绪' }}
       </el-tag>
     </header>
-    <div v-loading="loading" class="open-body">
+    <ReadRegion :pending="loading" :loaded="loaded" :error="readError" @retry="load"/>
+    <div :aria-busy="loading" class="open-body">
       <el-form v-if="loaded" label-position="top" @submit.prevent="save">
         <div class="open-fields">
           <el-form-item label="第三方平台 AppID"><el-input v-model.trim="form.appId" maxlength="18" /></el-form-item>
@@ -15,9 +16,8 @@
           <el-form-item label="消息加解密密钥 EncodingAESKey"><el-input v-model="form.aesKey" type="password" :placeholder="secretHint(status.aesKeySaved)" autocomplete="new-password" /></el-form-item>
         </div>
         <el-switch v-model="form.enabled" active-text="允许客户扫码授权" />
-        <div class="open-actions"><el-button native-type="submit" type="primary" :loading="saving">保存配置</el-button><el-button :disabled="saving" @click="load">刷新状态</el-button></div>
+        <div class="open-actions"><el-button native-type="submit" type="primary" :loading="saving">保存配置</el-button><el-button :disabled="saving || loading" @click="load">刷新状态</el-button></div>
       </el-form>
-      <el-button v-else-if="!loading" @click="load">重新读取</el-button>
       <dl v-if="loaded && status.originConfigured" class="open-details">
         <dt>授权发起页域名</dt><dd>{{ status.authorizationDomain }}</dd>
         <dt>授权事件接收配置</dt><dd><code>{{ status.callbackUrl }}</code> <el-button link aria-label="复制授权事件接收地址" @click="copyUrl(status.callbackUrl)">复制</el-button></dd>
@@ -33,6 +33,7 @@
 </template>
 
 <script setup>
+import ReadRegion from './ReadRegion.vue'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
@@ -46,10 +47,12 @@ function apply(data) {
   Object.assign(form,{appId:data.appId,enabled:data.enabled,appSecret:'',token:'',aesKey:''})
   loaded.value=true
 }
+const readError = ref('')
 async function load() {
   loading.value=true
+  readError.value = ''
   try { apply(await props.api('/wechat-open-platform')) }
-  catch (error) { ElMessage.error(error.message) }
+  catch (error) { readError.value = error.message }
   finally { loading.value=false }
 }
 async function save() {

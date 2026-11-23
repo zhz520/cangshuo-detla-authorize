@@ -1,0 +1,19 @@
+:root {
+  --delta-motion-enter: 180ms;
+  --delta-motion-feedback: 160ms;
+  --delta-motion-distance: 4px;
+  --delta-motion-ease: cubic-bezier(.2,.7,.2,1);
+  --delta-motion-pulse: 1400ms;
+}
+@keyframes authority-enter {
+  from { opacity: .72; transform: translateY(var(--delta-motion-distance)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes authority-pulse { 50% { opacity: .5; } }
+@media (prefers-reduced-motion: no-preference) {
+  [data-motion-enter] { animation: authority-enter var(--delta-motion-enter) var(--delta-motion-ease); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+  [data-motion-enter], .page-loading::before, .page-loading::after, .boot::before { animation: none !important; }
+}

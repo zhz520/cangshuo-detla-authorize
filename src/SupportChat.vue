@@ -208,7 +208,7 @@ function closeConversation(){
 
 <template>
   <main ref="appRoot" class="support-app" :class="{ 'agent-mode':agent }">
-    <div v-if="!ready||fatal" class="support-center">
+    <div v-if="!ready||fatal" class="support-center" :aria-busy="!ready && !fatal">
       <div class="support-card">
         <span class="support-mark" aria-hidden="true">☏</span>
         <h1>{{ fatal?'客服暂不可用':'正在连接…' }}</h1>
@@ -217,7 +217,7 @@ function closeConversation(){
       </div>
     </div>
     <div v-else-if="agent&&!authenticated" class="support-center">
-      <form class="support-card support-login" @submit.prevent="login">
+      <form class="support-card support-login" data-motion-enter @submit.prevent="login">
         <span class="support-mark" aria-hidden="true">☏</span>
         <h1>客服工作台</h1><p>{{ site.title }}</p>
         <label>客服账号<input v-model="username" autocomplete="username" maxlength="64" required></label>
@@ -226,7 +226,7 @@ function closeConversation(){
         <button class="support-primary" :disabled="busy">登录客服工作台</button>
       </form>
     </div>
-    <div v-else class="support-shell" :class="{ 'has-thread':selected }">
+    <div v-else class="support-shell" data-motion-enter :class="{ 'has-thread':selected }">
       <header class="support-header">
         <span class="support-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-3A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8.5 11.5h7"/></svg></span>
         <div><h1>{{ site.title }}</h1><p>{{ agent?'客服工作台':(online?'人工客服':'连接中，正在重试') }}</p></div>

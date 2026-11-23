@@ -9,12 +9,13 @@
           </div>
           <div class="sms-head-actions">
             <el-tag :type="settings.enabled ? 'success' : 'info'">{{ settings.enabled ? '已启用' : '未启用' }}</el-tag>
-            <el-button :loading="loading" @click="load">刷新</el-button>
+            <el-button :disabled="loading" @click="load">刷新</el-button>
           </div>
         </div>
       </template>
       <el-alert title="授权中心统一接入时，阿里云 AccessKey 只保存在这里；客户也可以在自己的后台选择阿里云直连并自行保存密钥。" type="info" :closable="false" show-icon />
-      <el-tabs v-model="tab" class="sms-tabs">
+      <ReadRegion :pending="loading" :loaded="readOnce" :error="readError" @retry="load"/>
+      <el-tabs v-if="readOnce" v-model="tab" class="sms-tabs">
         <el-tab-pane label="接入配置" name="settings">
           <el-form label-position="top" class="sms-form" :disabled="saving">
             <div class="form-grid">
@@ -250,6 +251,7 @@
 </template>
 
 <script setup>
+import ReadRegion from './ReadRegion.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { noticeCatalog, noticeGroups, noticeVariables } from './sms-notice-catalog.js'
@@ -284,8 +286,10 @@ const canRelease = row => row.billing_status === 'RESERVED' && (row.status === '
 const modeLabel = mode => ({ METERED: '只按条', PACKAGE: '只套餐', HYBRID: '套餐+按条' })[mode] || mode
 const cents = value => Math.round(Number(value || 0) * 100)
 
+const readOnce = ref(false), readError = ref('')
 async function load() {
   loading.value = true
+  readError.value = ''
   try {
     const [s, t, p, a, c] = await Promise.all([
       props.api('/sms/settings'), props.api('/sms/templates'), props.api('/sms/packages'),
@@ -296,8 +300,9 @@ async function load() {
     packages.value = p
     accounts.value = a
     credentials.value = c
+    readOnce.value = true
     await loadUsage()
-  } catch (error) { ElMessage.error(error.message) }
+  } catch (error) { readError.value=error.message }
   finally { loading.value = false }
 }
 async function loadUsage() {

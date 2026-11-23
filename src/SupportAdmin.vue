@@ -1,4 +1,5 @@
 <script setup>
+import ReadRegion from './ReadRegion.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import SupportHistory from './SupportHistory.vue'
@@ -18,6 +19,7 @@ const supportMetrics=computed(()=>[
   {label:'已开放',value:sites.value.filter(row=>row.enabled&&row.customer_status==='ACTIVE').length,detail:'当前可访问站点'},
   {label:'待复核告警',value:alerts.value.filter(row=>row.status==='OPEN').length,detail:'当前告警列表中的线索'}
 ])
+const readTabs=reactive(new Set())
 let revision=0
 async function refresh(){
   const id=++revision
@@ -33,6 +35,7 @@ async function refresh(){
       const result=await props.api('/support-admin/alerts?status='+status.value+(before.value?'&before='+before.value:''))
       if(id===revision){alerts.value=result.alerts;hasMore.value=result.hasMore}
     }
+    if(id===revision)readTabs.add(tab.value)
   }catch(err){if(id===revision)error.value=err.message}
   finally{if(id===revision)busy.value=false}
 }
@@ -104,10 +107,10 @@ async function testModeration(){
       <div class="workspace-table-body support-body">
     <div class="support-admin-toolbar">
       <div aria-label="客服运营菜单"><el-button :type="tab==='sites'?'primary':'default'" @click="switchTab('sites')">客服站点</el-button><el-button :type="tab==='history'?'primary':'default'" @click="switchTab('history')">会话记录</el-button><el-button :type="tab==='alerts'?'primary':'default'" @click="switchTab('alerts')">风险告警</el-button><el-button :type="tab==='moderation'?'primary':'default'" @click="switchTab('moderation')">审核与通知</el-button></div>
-      <div v-if="tab!=='history'"><el-button :loading="busy" @click="refresh">刷新</el-button><el-button v-if="tab==='sites'" type="primary" :disabled="!activeCustomers.length" @click="edit()">新增客服站点</el-button></div>
+      <div v-if="tab!=='history'"><el-button :disabled="busy" @click="refresh">刷新</el-button><el-button v-if="tab==='sites'" type="primary" :disabled="!activeCustomers.length" @click="edit()">新增客服站点</el-button></div>
     </div>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon/>
-    <template v-if="tab==='sites'">
+    <ReadRegion v-if="tab!=='history'" :pending="busy" :loaded="readTabs.has(tab)" :error="error" @retry="refresh"/>
+    <template v-if="tab==='sites' && readTabs.has(tab)">
       <p class="muted">站点绑定一个客户。开放前请确认已约定审核范围，并填写向访客公开的隐私说明。</p>
       <p v-if="!activeCustomers.length" class="muted">请先在客户管理中登记并启用客户。</p>
       <el-table :data="sites" row-key="slug" empty-text="还没有客服站点">
@@ -120,7 +123,7 @@ async function testModeration(){
       </el-table>
     </template>
     <SupportHistory v-else-if="tab==='history'" :api="api"/>
-    <template v-else-if="tab==='alerts'">
+    <template v-else-if="tab==='alerts' && readTabs.has(tab)">
       <div class="support-admin-toolbar"><p class="muted">规则命中和举报是待复核线索。打开摘要会记入操作记录。</p>
         <el-select v-model="status" aria-label="告警状态" class="support-status" @change="resetAlerts">
           <el-option v-for="(label,key) in statuses" :key="key" :label="label" :value="key"/>
@@ -135,7 +138,7 @@ async function testModeration(){
       </el-table>
       <div v-if="previous.length||hasMore" class="support-admin-toolbar"><el-button :disabled="!previous.length||busy" @click="prevPage">上一页</el-button><el-button :disabled="!hasMore||busy" @click="nextPage">下一页</el-button></div>
     </template>
-    <template v-else-if="moderation">
+    <template v-else-if="tab==='moderation' && moderation">
       <div class="moderation-status"><el-tag :type="moderation.smtpReady?'success':'warning'">{{ moderation.smtpReady?'运营邮箱已启用':'待配置运营邮箱' }}</el-tag><a href="/#mail">邮件通知设置</a></div>
       <p class="muted">举报和 AI 风险发送到运营邮箱。待转发 {{ moderation.pendingMail }} 条。</p>
       <el-form label-position="top" class="model-form" @submit.prevent="saveModeration">

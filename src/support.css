@@ -13,7 +13,7 @@
 .support-card p{color:#536683;margin:0 0 18px}
 .support-login label{display:grid;gap:5px;margin:14px 0;font-weight:600}
 .support-app input:not([type=file]),.support-app textarea{width:100%;min-width:0;padding:9px 12px;background:#fff;border:1px solid #cfdcf0;border-radius:10px;color:inherit;resize:vertical;font-size:16px}
-.support-shell{display:flex;flex-direction:column;width:min(100%,780px);background:#fff;box-shadow:0 8px 42px #264a821b;overflow:hidden;animation:support-enter .23s ease-out both}
+.support-shell{display:flex;flex-direction:column;width:min(100%,780px);background:#fff;box-shadow:0 8px 42px #264a821b;overflow:hidden}
 .agent-mode .support-shell{width:min(100%,1150px)}
 .support-header{flex:none;display:flex;align-items:center;gap:10px;background:linear-gradient(120deg,#1948bd,#2a64e2 73%,#3d76e8);color:#fff;padding:12px clamp(12px,4vw,24px);padding-top:max(12px,env(safe-area-inset-top));padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right))}
 .support-header>div{min-width:0}
@@ -31,7 +31,6 @@
 .support-muted{color:#536683}
 .support-message{display:flex;flex-direction:column;align-items:flex-start;margin:14px 0}
 .support-message.mine{align-items:flex-end}
-.support-message:last-child .support-bubble{animation:support-message-in .17s ease-out both}
 .support-message-meta{font-size:12px;color:#536683;margin-bottom:4px}
 .support-bubble{max-width:min(82%,560px);white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid #dae6f8;background:#fff;border-radius:4px 14px 14px 14px;padding:9px 12px}
 .mine .support-bubble{background:#265ed8;border-color:#265ed8;color:white;border-radius:14px 4px 14px 14px}
@@ -73,8 +72,6 @@
 .mobile-back{display:none}
 .history{display:block;margin:0 auto 10px}
 .support-new-messages{align-self:center;flex:none;background:#e8f1ff;margin:4px 0;font-size:13px}
-@keyframes support-enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-@keyframes support-message-in{from{opacity:0;transform:translateY(4px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 @media(hover:hover){.support-primary:hover:not(:disabled){background:#184dca}.support-attach:hover:not(:disabled){background:#dfeaff}.support-row:hover{background:#f2f7ff}}
 
 /* Monochrome support surface */

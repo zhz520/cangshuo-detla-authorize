@@ -1,5 +1,6 @@
 <template>
   <section class="wechat-template-page">
+    <ReadRegion :pending="busy" :loaded="readOnce" :error="readError" @retry="load"/>
     <el-alert
       title="默认方案无需配置。文案和字段是业务示例，实际内容、字段名和模板 ID 以各公众号的模板库为准。"
       type="info" :closable="false" show-icon class="page-alert" />
@@ -14,7 +15,7 @@
       </div>
     </div>
 
-    <el-table :data="visibleRows" row-key="id" v-loading="busy" stripe empty-text="没有符合条件的模板方案">
+    <el-table v-if="readOnce" :data="visibleRows" row-key="id" :aria-busy="busy" stripe empty-text="没有符合条件的模板方案">
       <el-table-column prop="product_name" label="软件" min-width="130" />
       <el-table-column label="角色" width="100"><template #default="{ row }">{{ roleLabel(row.role) }}</template></el-table-column>
       <el-table-column label="场景" min-width="110"><template #default="{ row }">{{ scenarioLabel(row.scenario) }}</template></el-table-column>
@@ -110,6 +111,7 @@
 </template>
 
 <script setup>
+import ReadRegion from './ReadRegion.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -125,9 +127,12 @@ const scopeLocked = computed(() => Boolean(form.id || fieldSuggestions.value.len
 function roleLabel(value) { return roles[value] || value }
 function scenarioLabel(value) { return scenarios[value] || value }
 
+const readOnce = ref(false)
+const readError = ref('')
 async function load() {
   busy.value = true
-  try { rows.value = await props.api('/wechat-template-schemes') } catch (error) { ElMessage.error(error?.message || '模板方案加载失败') } finally { busy.value = false }
+  readError.value = ''
+  try { rows.value = await props.api('/wechat-template-schemes'); readOnce.value=true } catch (error) { readError.value = error?.message || '模板方案加载失败' } finally { busy.value = false }
 }
 function open(row = null) {
   const isDefault = row?.source === 'DEFAULT'

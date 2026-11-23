@@ -223,13 +223,6 @@ button, input, textarea, select { font-family: inherit; }
   max-width: 1600px;
   padding: 30px 32px 44px;
 }
-.shell .content > * {
-  animation: admin-rise var(--sx-motion-panel, 190ms) var(--sx-ease-out, ease-out);
-}
-@keyframes admin-rise {
-  from { opacity: .7; }
-  to { opacity: 1; }
-}
 .shell .page-heading {
   position: relative;
   overflow: hidden;
