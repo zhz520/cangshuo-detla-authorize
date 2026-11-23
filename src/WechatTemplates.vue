@@ -65,6 +65,21 @@
           <el-form-item label="方案名称"><el-input v-model="form.name" maxlength="80" placeholder="例如：管理员 · 新订单" /></el-form-item>
           <el-form-item label="微信模板标题提示"><el-input v-model="form.templateHint" maxlength="160" placeholder="帮助客户在微信后台选择正确模板" /></el-form-item>
         </div>
+        <el-form-item label="标准模板库短编号（选填）">
+          <el-input v-model="form.templateIdShort" maxlength="128" placeholder="从微信标准模板库复制，不是公众号的发送模板 ID" />
+        </el-form-item>
+        <fieldset class="library-keywords">
+          <legend>标准库关键词（按选用顺序）</legend>
+          <div v-for="(_,index) in form.keywordNames" :key="index" class="keyword-row">
+            <el-input v-model="form.keywordNames[index]" :aria-label="'关键词 ' + (index + 1)" maxlength="64">
+              <template #prepend>{{ index + 1 }}</template>
+            </el-input>
+            <el-button text :disabled="index === 0" :aria-label="'上移关键词 ' + (index + 1)" @click="moveKeyword(index,-1)">上移</el-button>
+            <el-button text :disabled="index === form.keywordNames.length - 1" :aria-label="'下移关键词 ' + (index + 1)" @click="moveKeyword(index,1)">下移</el-button>
+            <el-button text type="danger" :aria-label="'移除关键词 ' + (index + 1)" @click="form.keywordNames.splice(index,1)">移除</el-button>
+          </div>
+          <el-button plain size="small" :disabled="form.keywordNames.length >= 20" @click="form.keywordNames.push('')">添加关键词</el-button>
+        </fieldset>
         <el-form-item label="方案状态">
           <el-select v-model="form.status">
             <el-option label="草稿" value="DRAFT" />
@@ -104,7 +119,7 @@ const scenarios = { new_order: '新订单', order_status: '订单状态', refund
 const statusLabels = { ACTIVE: '已发布', DRAFT: '草稿', DISABLED: '已停用' }
 const rows = ref([]), busy = ref(false), saving = ref(false), dialog = ref(false)
 const roleFilter = ref(''), previewOpen = ref(false), previewRow = ref(null), fieldSuggestions = ref([])
-const form = reactive({ id: '', productId: 'detla', role: 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' })
+const form = reactive({ templateIdShort:'', keywordNames:[], id: '', productId: 'detla', role: 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' })
 const visibleRows = computed(() => roleFilter.value ? rows.value.filter(row => row.role === roleFilter.value) : rows.value)
 const scopeLocked = computed(() => Boolean(form.id || fieldSuggestions.value.length))
 function roleLabel(value) { return roles[value] || value }
@@ -117,13 +132,18 @@ async function load() {
 function open(row = null) {
   const isDefault = row?.source === 'DEFAULT'
   fieldSuggestions.value = isDefault ? row.fieldSuggestions : []
-  Object.assign(form, { id: '', productId: row?.product_id || props.products[0]?.id || 'detla', role: roleFilter.value || 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' }, row ? {
+  Object.assign(form, { templateIdShort:'', keywordNames:[], id: '', productId: row?.product_id || props.products[0]?.id || 'detla', role: roleFilter.value || 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' }, row ? {
     id: isDefault ? '' : row.id, productId: row.product_id, role: row.role, scenario: row.scenario, name: row.name, templateHint: row.template_hint || '',
+    templateIdShort:row.templateIdShort, keywordNames:[...row.keywordNames],
     fields: Object.entries(row.fields || {}).map(([key, source]) => ({ key, source })), url: row.url || '',
     miniAppId: row.miniprogram?.appid || '', miniPagepath: row.miniprogram?.pagepath || '', status: isDefault ? 'DRAFT' : row.status
   } : {})
   if (!form.fields.length && form.status !== 'DISABLED') form.fields = [{ key: '', source: '' }]
   dialog.value = true
+}
+function moveKeyword(index, offset) {
+  const [name] = form.keywordNames.splice(index, 1)
+  form.keywordNames.splice(index + offset, 0, name)
 }
 function showPreview(row) {
   previewRow.value = row
@@ -140,10 +160,14 @@ async function save() {
   if (new Set(entries.map(([key]) => key)).size !== entries.length) return ElMessage.warning('微信字段名不能重复')
   if (!entries.length && form.status !== 'DISABLED') return ElMessage.warning('至少配置一个字段映射')
   if (Boolean(form.miniAppId.trim()) !== Boolean(form.miniPagepath.trim())) return ElMessage.warning('小程序 AppID 和页面路径需要同时填写')
+  const templateIdShort = form.templateIdShort.trim()
+  const keywordNames = form.keywordNames.map(name => name.trim())
+  if (keywordNames.length && !templateIdShort) return ElMessage.warning('配置标准库关键词时须填写短编号')
+  if (keywordNames.includes('') || new Set(keywordNames).size !== keywordNames.length) return ElMessage.warning('请填写不重复的关键词，或移除空行')
   const fields = Object.fromEntries(entries)
   saving.value = true
   try {
-    const body = { productId: form.productId, role: form.role, scenario: form.scenario, name: form.name, templateHint: form.templateHint, fields, url: form.url, miniprogram: form.miniAppId ? { appid: form.miniAppId, pagepath: form.miniPagepath } : {}, status: form.status }
+    const body = { productId: form.productId, role: form.role, scenario: form.scenario, name: form.name, templateHint: form.templateHint, templateIdShort, keywordNames, fields, url: form.url, miniprogram: form.miniAppId ? { appid: form.miniAppId, pagepath: form.miniPagepath } : {}, status: form.status }
     if (form.id) await props.api(`/wechat-template-schemes/${form.id}`, { method: 'PUT', body })
     else await props.api('/wechat-template-schemes', { method: 'POST', body })
     dialog.value = false
@@ -168,6 +192,10 @@ onMounted(load)
 .field-summary { color:var(--el-text-color-secondary); font-size:12px; }
 .preview-copy { margin:0; padding:14px 16px; background:var(--el-fill-color-light); border-radius:8px; color:var(--el-text-color-primary); line-height:1.65; }
 .scheme-form { display:grid; gap:2px; }.form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }.form-grid.three { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.library-keywords { border:0; padding:0; margin:0 0 18px; min-width:0; }
+.library-keywords legend { padding:0; margin-bottom:8px; font-size:14px; }
+.keyword-row { display:grid; grid-template-columns:minmax(0,1fr) repeat(3,auto); align-items:center; gap:4px; margin-bottom:8px; }
+.keyword-row .el-button { margin:0; }
 .field-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; margin:6px 0 8px; font-size:13px; font-weight:700; }.field-heading small { color:var(--el-text-color-secondary); font-size:12px; font-weight:400; }
 .field-guide { display:flex; flex-wrap:wrap; gap:4px 12px; margin:0 0 10px; }
 .field-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:8px; margin-bottom:8px; }

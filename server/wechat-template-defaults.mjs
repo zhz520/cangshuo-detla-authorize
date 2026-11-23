@@ -23,7 +23,7 @@ const make = (role, scenario, title, searchHint, example, fieldSuggestions) => (
   template_hint: `搜索关键词：${searchHint}`,
   example, fieldSuggestions: [...fieldSuggestions, time],
   // Exact keys in `fields` are reserved for administrator-configured mappings.
-  fields: {}, url: '', miniprogram: {}, version: 1, status: 'ACTIVE', source: 'DEFAULT'
+  templateIdShort: '', keywordNames: [], fields: {}, url: '', miniprogram: {}, version: 1, status: 'ACTIVE', source: 'DEFAULT'
 })
 
 const defaults = [

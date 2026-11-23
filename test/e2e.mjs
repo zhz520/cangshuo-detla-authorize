@@ -92,6 +92,27 @@ try{
    await navigate('公众号模板')
    await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)
    await expect(page).toHaveURL(/#wechatTemplates$/)
+   if(item.name==='PC-Chrome'){
+     const row=page.getByRole('row').filter({hasText:'管理员 · 新订单待处理'})
+     await row.getByRole('button',{name:'查看示例'}).click()
+     await page.getByRole('button',{name:'自定义方案'}).click()
+     const editor=page.getByRole('dialog',{name:'新增模板方案'})
+     await editor.getByLabel('标准模板库短编号（选填）').fill('TEST001')
+     for(const [index,name] of ['单号','服务'].entries()){
+       await editor.getByRole('button',{name:'添加关键词'}).click()
+       await editor.getByRole('textbox',{name:'关键词 '+(index+1),exact:true}).fill(name)
+     }
+     await editor.getByRole('button',{name:'上移关键词 2'}).click()
+     await editor.getByRole('textbox',{name:'微信字段名 1'}).fill('thing1')
+     await editor.getByRole('textbox',{name:'系统数据源 1'}).fill('message')
+     await editor.getByRole('button',{name:'保存方案'}).click()
+     await row.getByRole('button',{name:'编辑'}).click()
+     const saved=page.getByRole('dialog',{name:'编辑模板方案'})
+     await expect(saved.getByLabel('标准模板库短编号（选填）')).toHaveValue('TEST001')
+     await expect(saved.getByRole('textbox',{name:'关键词 1',exact:true})).toHaveValue('服务')
+     await expect(saved.getByRole('textbox',{name:'关键词 2',exact:true})).toHaveValue('单号')
+     await saved.getByRole('button',{name:'取消',exact:true}).click()
+   }
    await navigate('微信开放平台')
    await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)
    await expect(page).toHaveURL(/#wechatOpenPlatform$/)

@@ -4,6 +4,7 @@ import { isIP } from 'node:net'
 import path from 'node:path'
 import { fail, identifier, integer, text, timestamp, compareVersions } from './store.mjs'
 import { ensureIdentityPackagePaymentOpenid } from './migrations/identity-package-payment-openid.mjs'
+import { ensureWechatTemplateLibrary } from './migrations/wechat-template-library.mjs'
 import { defaultWechatTemplateRows } from './wechat-template-defaults.mjs'
 
 export const DEFAULT_PRODUCT = 'detla'
@@ -74,6 +75,25 @@ export function repositoryName(value) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) fail('填写 GitHub owner/repository 仓库名称')
   return repository
 }
+function schemeRow({ template_id_short, keyword_names, ...row }) {
+  return { ...row, source:'CUSTOM', templateIdShort:template_id_short, keywordNames:JSON.parse(keyword_names),
+    fields:JSON.parse(row.fields), miniprogram:JSON.parse(row.miniprogram) }
+}
+
+function templateLibrary(shortId, names) {
+  if (typeof shortId !== 'string' || !/^[A-Za-z0-9_-]{0,128}$/.test(shortId.trim())) fail('标准库短编号须为最多 128 位字母、数字、下划线或短横线')
+  const templateIdShort = shortId.trim()
+  if (!Array.isArray(names) || names.length > 20) fail('标准库关键词须为最多 20 项的有序列表')
+  const keywordNames = names.map(name => {
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 64 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name))
+      fail('标准库关键词须为 1 至 64 个字符的单行名称')
+    return name.trim()
+  })
+  if (new Set(keywordNames).size !== keywordNames.length) fail('标准库关键词不能重复')
+  if (keywordNames.length && !templateIdShort) fail('配置标准库关键词时须填写短编号')
+  return { templateIdShort, keywordNames }
+}
+
 export class Management {
   constructor(store) {
     this.store = store; this.db = store.db
@@ -119,6 +139,7 @@ export class Management {
       if (!this.db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
     }
     this.db.prepare("UPDATE identity_provider_settings SET tencent_secret_id=secret_id,tencent_secret_key_cipher=secret_key_cipher,tencent_region=region WHERE provider='TENCENT_FACEID' AND tencent_secret_id='' AND secret_id<>''").run()
+    ensureWechatTemplateLibrary(this.db)
     ensureIdentityPackagePaymentOpenid(this.db)
     store.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO products(id,name,kind,repository,created_at) VALUES (?,?,?,?,?)').run(DEFAULT_PRODUCT,'电竞业务系统','WEB','zhz520/cangshuo-detla',stamp())
@@ -172,7 +193,7 @@ export class Management {
   wechatTemplateSchemes(productId = null) {
     const select = 'SELECT s.*,p.name AS product_name FROM wechat_template_schemes s JOIN products p ON p.id=s.product_id'
     const stored = productId ? this.db.prepare(select+' WHERE s.product_id=?').all(productId) : this.db.prepare(select).all()
-    const rows = stored.map(row => ({...row,source:'CUSTOM',fields:JSON.parse(row.fields||'{}'),miniprogram:JSON.parse(row.miniprogram||'{}')}))
+    const rows = stored.map(schemeRow)
     if (!productId || productId === DEFAULT_PRODUCT) {
       const product = this.db.prepare('SELECT id,name FROM products WHERE id=?').get(DEFAULT_PRODUCT)
       // Resolve precedence before filtering to ACTIVE. Drafts and explicit stops both shadow the default.
@@ -183,11 +204,12 @@ export class Management {
   }
   wechatTemplateScheme(id) {
     const row=this.db.prepare('SELECT * FROM wechat_template_schemes WHERE id=?').get(id)
-    return row?{...row,source:'CUSTOM',fields:JSON.parse(row.fields||'{}'),miniprogram:JSON.parse(row.miniprogram||'{}')}:null
+    return row ? schemeRow(row) : null
   }
   clientWechatTemplates(productId) {
     return {version:1,schemes:this.wechatTemplateSchemes(productId).filter(row=>row.status==='ACTIVE').map(row=>({
       id:row.id,role:row.role,scenario:row.scenario,name:row.name,templateHint:row.template_hint,fields:row.fields,
+      templateIdShort:row.templateIdShort,keywordNames:row.keywordNames,
       url:row.url,miniprogram:row.miniprogram,version:row.version,source:row.source,
       ...(row.source==='DEFAULT'?{example:row.example,fieldSuggestions:row.fieldSuggestions}:{})
     }))}
@@ -220,10 +242,13 @@ export class Management {
         fail('已保存方案不能更改软件、角色或场景，请新建方案',409)
       const duplicate = this.db.prepare('SELECT id FROM wechat_template_schemes WHERE product_id=? AND role=? AND scenario=? AND id<>?').get(productId,role,scenario,id||'')
       if (duplicate) fail('该软件、角色和场景已经有模板方案',409)
+      const {templateIdShort,keywordNames} = templateLibrary(
+        body.templateIdShort === undefined ? current?.template_id_short ?? '' : body.templateIdShort,
+        body.keywordNames === undefined ? JSON.parse(current?.keyword_names ?? '[]') : body.keywordNames)
       const nextId = id || randomUUID(), version = current ? current.version + 1 : 1
-      this.db.prepare(`INSERT INTO wechat_template_schemes(id,product_id,role,scenario,name,template_hint,fields,url,miniprogram,version,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,template_hint=excluded.template_hint,fields=excluded.fields,url=excluded.url,miniprogram=excluded.miniprogram,version=excluded.version,status=excluded.status,updated_at=excluded.updated_at`)
-        .run(nextId,productId,role,scenario,name,templateHint,JSON.stringify(fields),url,JSON.stringify(miniprogram),version,status,current?.created_at||stamp(),stamp())
+      this.db.prepare(`INSERT INTO wechat_template_schemes(id,product_id,role,scenario,name,template_hint,template_id_short,keyword_names,fields,url,miniprogram,version,status,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,template_hint=excluded.template_hint,template_id_short=excluded.template_id_short,keyword_names=excluded.keyword_names,fields=excluded.fields,url=excluded.url,miniprogram=excluded.miniprogram,version=excluded.version,status=excluded.status,updated_at=excluded.updated_at`)
+        .run(nextId,productId,role,scenario,name,templateHint,templateIdShort,JSON.stringify(keywordNames),JSON.stringify(fields),url,JSON.stringify(miniprogram),version,status,current?.created_at||stamp(),stamp())
       this.store.audit(actor,current?'UPDATE_WECHAT_TEMPLATE_SCHEME':'CREATE_WECHAT_TEMPLATE_SCHEME',nextId,{productId,role,scenario,version,status})
       return this.wechatTemplateScheme(nextId)
     })

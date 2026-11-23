@@ -20,10 +20,13 @@ test('operations HTTP routes support a complete isolated customer/project/licens
   assert.equal(defaultScheme.source,'DEFAULT')
   assert(defaultScheme.example&&defaultScheme.fieldSuggestions.length)
   assert.deepEqual(defaultScheme.fields,{})
-  const scheme=(await call('/api/wechat-template-schemes','POST',{productId:'detla',role:'ADMIN',scenario:'new_order',name:'管理员 · 新订单',templateHint:'新订单待处理',fields:{thing1:'message'},status:'ACTIVE'},201)).result
+  assert.equal(defaultScheme.templateIdShort,'');assert.deepEqual(defaultScheme.keywordNames,[])
+  await call('/api/wechat-template-schemes','POST',{role:'ADMIN',scenario:'new_order',name:'非法方案',fields:{thing1:'message'},keywordNames:['无编号']},400)
+  const scheme=(await call('/api/wechat-template-schemes','POST',{productId:'detla',role:'ADMIN',scenario:'new_order',name:'管理员 · 新订单',templateHint:'新订单待处理',templateIdShort:'TEST001',keywordNames:['服务','单号'],fields:{thing1:'message'},status:'ACTIVE'},201)).result
   const schemes=(await call('/api/wechat-template-schemes?productId=detla')).result
   assert.equal(schemes.find(row=>row.id===scheme.id).fields.thing1,'message')
   assert.equal(selectNewOrder(schemes).source,'CUSTOM')
+  assert.equal(selectNewOrder(schemes).templateIdShort,'TEST001');assert.deepEqual(selectNewOrder(schemes).keywordNames,['服务','单号'])
   assert(!schemes.some(row=>row.id===defaultScheme.id))
   await call('/api/wechat-template-schemes/'+scheme.id,'PUT',{productId:'detla',role:'ADMIN',scenario:'new_order',name:'管理员 · 新订单',fields:{thing1:'message',amount2:'amount'},status:'ACTIVE'})
   await call('/api/wechat-template-schemes/'+scheme.id,'DELETE')
