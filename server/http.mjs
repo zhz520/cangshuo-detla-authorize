@@ -22,7 +22,7 @@ import { pipeline } from 'node:stream/promises'
 const equal = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && timingSafeEqual(x, y) }
 const html = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
 const wechatBrowserPage = (response,status,title,message,{continueLaunch=false}={}) => {
-  response.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'no-referrer',
+  response.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':continueLaunch?'strict-origin':'no-referrer',
     'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://mp.weixin.qq.com; frame-ancestors 'none'; base-uri 'none'"})
   return response.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${html(title)}</title><style>body{margin:0;background:#f6f7f8;color:#17191d;font:16px system-ui,sans-serif}main{margin:clamp(24px,8vh,100px) auto;padding:28px;max-width:510px;border-radius:14px;background:white}p{line-height:1.65;color:#4b5563}button{padding:10px 16px;border:0;border-radius:8px;background:#17191d;color:white;font:inherit;cursor:pointer}@media(max-width:600px){main{margin-inline:16px}}</style></head><body><main><h1>${html(title)}</h1><p>${html(message)}</p>${continueLaunch?'<form method="post"><button type="submit">继续前往微信</button></form>':''}</main></body></html>`)
 }
@@ -95,7 +95,9 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
             if (request.headers['sec-fetch-site'] === 'cross-site') fail('请在授权窗口点击继续，不要从其他站点提交。',403)
             const result = wechat.launch(state,browser)
             response.setHeader('Set-Cookie', name + '=' + result.browser + '; Path=' + cookiePath + '; Max-Age=' + result.maxAge + '; HttpOnly; Secure; SameSite=Lax')
-            response.writeHead(303,{ Location:result.url })
+            // WeChat checks the authorization entry domain via the actual
+            // browser Referer. Disclose the origin only, never the state path.
+            response.writeHead(303,{ Location:result.url, 'Referrer-Policy':'strict-origin' })
             return response.end()
           }
           await wechat.complete(state,browser,url.searchParams.get('auth_code'))
