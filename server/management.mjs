@@ -1,3 +1,4 @@
+import { semanticPlan, conversionPlan } from './wechat-semantic-plan.mjs'
 import sourceCatalog from './wechat-notification-sources.json' with { type: 'json' }
 import { createPrivateKey, createPublicKey, randomUUID, sign } from 'node:crypto'
 import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -76,12 +77,12 @@ export function repositoryName(value) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) fail('填写 GitHub owner/repository 仓库名称')
   return repository
 }
-function schemeRow({ template_id_short, keyword_names, ...row }) {
-  return { ...row, source:'CUSTOM', templateIdShort:template_id_short, keywordNames:JSON.parse(keyword_names),
+function schemeRow({ template_id_short, keyword_names, field_suggestions, ...row }) {
+  return { ...row, ...(field_suggestions != null ? {mappingMode:'SEMANTIC',fieldSuggestions:JSON.parse(field_suggestions)} : {}), source:'CUSTOM', templateIdShort:template_id_short, keywordNames:JSON.parse(keyword_names),
     fields:JSON.parse(row.fields), miniprogram:JSON.parse(row.miniprogram) }
 }
 
-function templateLibrary(shortId, names) {
+function templateLibrary(shortId, names, semantic=false) {
   if (typeof shortId !== 'string' || !/^[A-Za-z0-9_-]{0,128}$/.test(shortId.trim())) fail('标准库短编号须为最多 128 位字母、数字、下划线或短横线')
   const templateIdShort = shortId.trim()
   if (!Array.isArray(names) || names.length > 20) fail('标准库关键词须为最多 20 项的有序列表')
@@ -91,7 +92,7 @@ function templateLibrary(shortId, names) {
     return name.trim()
   })
   if (new Set(keywordNames).size !== keywordNames.length) fail('标准库关键词不能重复')
-  if (keywordNames.length && !templateIdShort) fail('配置标准库关键词时须填写短编号')
+  if (keywordNames.length && !templateIdShort && !semantic) fail('配置标准库关键词时须填写短编号')
   return { templateIdShort, keywordNames }
 }
 
@@ -212,8 +213,14 @@ export class Management {
       id:row.id,role:row.role,scenario:row.scenario,name:row.name,templateHint:row.template_hint,fields:row.fields,
       templateIdShort:row.templateIdShort,keywordNames:row.keywordNames,
       url:row.url,miniprogram:row.miniprogram,version:row.version,source:row.source,
+      ...(row.mappingMode==='SEMANTIC'?{mappingMode:'SEMANTIC',fieldSuggestions:row.fieldSuggestions}:{}),
       ...(row.source==='DEFAULT'?{example:row.example,fieldSuggestions:row.fieldSuggestions}:{})
     }))}
+  }
+  createWechatTemplateScheme(body, actor) {
+    if(identifier(body.productId || DEFAULT_PRODUCT,'软件编号')===DEFAULT_PRODUCT && body.mappingMode!=='SEMANTIC')
+      fail('新增电竞方案须选择关键词、微信类型和系统数据源')
+    return this.saveWechatTemplateScheme(body,actor)
   }
   saveWechatTemplateScheme(body, actor, id = null) {
     const productId = identifier(body.productId || DEFAULT_PRODUCT, '软件编号')
@@ -227,7 +234,8 @@ export class Management {
     if (templateHint.length > 160) fail('微信模板标题提示最多 160 字符')
     const status = String(body.status || 'DRAFT').toUpperCase()
     if (!['DRAFT','ACTIVE','DISABLED'].includes(status)) fail('模板方案状态不正确')
-    const fields = this.wechatTemplateFields(body.fields ?? {}, status === 'DISABLED', productId)
+    const semantic=body.mappingMode==='SEMANTIC'
+    if (body.mappingMode !== undefined && !semantic || semantic && productId !== 'detla' || !semantic && body.fieldSuggestions !== undefined) fail('不支持此映射模式')
     const url = String(body.url || '').trim()
     if (url) this.wechatTemplateUrl(url)
     let miniprogram = body.miniprogram && typeof body.miniprogram === 'object' && !Array.isArray(body.miniprogram) ? body.miniprogram : {}
@@ -241,17 +249,37 @@ export class Management {
       if (id && !current) fail('模板方案不存在',404)
       if (current && (current.product_id!==productId || current.role!==role || current.scenario!==scenario))
         fail('已保存方案不能更改软件、角色或场景，请新建方案',409)
+      if(current && (current.field_suggestions != null)!==semantic) fail('不能直接切换映射模式，请使用转换预览',409)
+      if(current && (semantic || body.expectedVersion!==undefined) && current.version!==body.expectedVersion) fail('版本已变化，请重新加载',409)
+      const fields = this.wechatTemplateFields(body.fields === undefined && current ? JSON.parse(current.fields) : body.fields ?? {}, semantic || status === 'DISABLED', productId)
+      if (semantic && Object.keys(fields).length) fail('语义方案不能包含固定变量名')
       const duplicate = this.db.prepare('SELECT id FROM wechat_template_schemes WHERE product_id=? AND role=? AND scenario=? AND id<>?').get(productId,role,scenario,id||'')
       if (duplicate) fail('该软件、角色和场景已经有模板方案',409)
       const {templateIdShort,keywordNames} = templateLibrary(
         body.templateIdShort === undefined ? current?.template_id_short ?? '' : body.templateIdShort,
-        body.keywordNames === undefined ? JSON.parse(current?.keyword_names ?? '[]') : body.keywordNames)
+        body.keywordNames === undefined ? JSON.parse(current?.keyword_names ?? '[]') : body.keywordNames, semantic)
+      let suggestions=null
+      if(semantic){try{suggestions=JSON.stringify(semanticPlan(keywordNames,body.fieldSuggestions,sourceCatalog))}catch(e){fail(e.message)}}
       const nextId = id || randomUUID(), version = current ? current.version + 1 : 1
-      this.db.prepare(`INSERT INTO wechat_template_schemes(id,product_id,role,scenario,name,template_hint,template_id_short,keyword_names,fields,url,miniprogram,version,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,template_hint=excluded.template_hint,template_id_short=excluded.template_id_short,keyword_names=excluded.keyword_names,fields=excluded.fields,url=excluded.url,miniprogram=excluded.miniprogram,version=excluded.version,status=excluded.status,updated_at=excluded.updated_at`)
-        .run(nextId,productId,role,scenario,name,templateHint,templateIdShort,JSON.stringify(keywordNames),JSON.stringify(fields),url,JSON.stringify(miniprogram),version,status,current?.created_at||stamp(),stamp())
+      this.db.prepare(`INSERT INTO wechat_template_schemes(id,product_id,role,scenario,name,template_hint,template_id_short,keyword_names,field_suggestions,fields,url,miniprogram,version,status,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET field_suggestions=excluded.field_suggestions,name=excluded.name,template_hint=excluded.template_hint,template_id_short=excluded.template_id_short,keyword_names=excluded.keyword_names,fields=excluded.fields,url=excluded.url,miniprogram=excluded.miniprogram,version=excluded.version,status=excluded.status,updated_at=excluded.updated_at`)
+        .run(nextId,productId,role,scenario,name,templateHint,templateIdShort,JSON.stringify(keywordNames),suggestions,JSON.stringify(fields),url,JSON.stringify(miniprogram),version,status,current?.created_at||stamp(),stamp())
       this.store.audit(actor,current?'UPDATE_WECHAT_TEMPLATE_SCHEME':'CREATE_WECHAT_TEMPLATE_SCHEME',nextId,{productId,role,scenario,version,status})
       return this.wechatTemplateScheme(nextId)
+    })
+  }
+  convertWechatTemplateScheme(id, body, actor) {
+    if(!body || Object.keys(body).sort().join(',')!=='confirmed,expectedVersion,preview' || body.confirmed!==true) fail('须明确确认当前转换预览')
+    return this.store.transaction(()=>{
+      const row=this.wechatTemplateScheme(id)
+      if(!row) fail('模板方案不存在',404)
+      if(row.product_id!=='detla' || row.mappingMode || row.version!==body.expectedVersion) fail('方案或版本已变化，请重新预览',409)
+      let plan
+      try { plan=conversionPlan(row.fields,body.preview,sourceCatalog) } catch(e){fail(e.message)}
+      this.db.prepare("UPDATE wechat_template_schemes SET fields='{}',field_suggestions=?,keyword_names=?,version=version+1,updated_at=? WHERE id=? AND version=?")
+        .run(JSON.stringify(plan.fieldSuggestions),JSON.stringify(plan.keywordNames),stamp(),id,row.version)
+      this.store.audit(actor,'CONVERT_WECHAT_TEMPLATE_SCHEME',id,{version:row.version+1,count:plan.keywordNames.length})
+      return this.wechatTemplateScheme(id)
     })
   }
   deleteWechatTemplateScheme(id, actor) {

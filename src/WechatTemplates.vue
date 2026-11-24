@@ -22,7 +22,7 @@
       <el-table-column prop="name" label="方案名称" min-width="170" />
       <el-table-column label="字段" min-width="180">
         <template #default="{ row }">
-          <span class="field-summary">{{ row.source === 'DEFAULT' ? row.fieldSuggestions.map(field => field.label).join(' · ') : Object.keys(row.fields || {}).join(' · ') || '未配置' }}</span>
+          <span class="field-summary">{{ row.fieldSuggestions ? row.fieldSuggestions.map(field => field.label).join(' · ') : Object.keys(row.fields || {}).join(' · ') || '未配置' }}</span>
         </template>
       </el-table-column>
       <el-table-column label="状态" width="130">
@@ -31,14 +31,15 @@
           <template v-else><span>v{{ row.version }}</span> <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'info'" size="small">{{ statusLabels[row.status] || row.status }}</el-tag></template>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="140" fixed="right">
+      <el-table-column label="操作" width="190" fixed="right">
         <template #default="{ row }">
           <el-button v-if="row.source === 'DEFAULT'" link type="primary" @click="showPreview(row)">查看示例</el-button>
-          <template v-else><el-button link type="primary" @click="open(row)">编辑</el-button><el-button link type="danger" @click="remove(row)">删除</el-button></template>
+          <template v-else><el-button link type="primary" @click="open(row)">编辑</el-button><el-button v-if="row.product_id==='detla' && !row.mappingMode && Object.keys(row.fields).length" link @click="conversionRow=row">转换预览</el-button><el-button link type="danger" @click="remove(row)">删除</el-button></template>
         </template>
       </el-table-column>
     </el-table>
 
+    <WechatSchemeConversion :row="conversionRow" :api="api" @close="conversionRow=null" @saved="conversionRow=null;load()"/>
     <el-dialog v-model="previewOpen" :title="previewRow?.name || '默认方案'" width="min(620px,96vw)" append-to-body align-center destroy-on-close>
       <div v-if="previewRow" class="scheme-preview">
         <p class="preview-copy">{{ previewRow.example }}</p>
@@ -89,9 +90,15 @@
           </el-select>
           <small class="status-help" v-if="form.status !== 'ACTIVE'">保存为草稿或停用后，不下发本方案，也不回退到系统默认。</small>
         </el-form-item>
-        <div class="field-heading"><span>字段映射</span><small>左侧填写微信模板变量名，右侧选择要发送的业务数据。</small></div>
-        <div v-for="(field,index) in form.fields" :key="index" class="field-row">
-          <el-input v-model="field.key" :aria-label="`微信字段名 ${index + 1}`" maxlength="64" placeholder="实际微信模板变量名" />
+        <div class="field-heading"><span>字段映射</span><small>{{ semantic ? '为每个已选关键词选择微信类型和业务数据。' : '保留原方案的固定变量名和业务数据。' }}</small></div>
+        <div v-for="(field,index) in form.fields" :key="index" class="field-row" :class="{semantic}">
+          <template v-if="semantic">
+            <el-select v-model="field.label" :aria-label="'映射关键词 '+(index+1)" placeholder="选择已选关键词">
+              <el-option v-for="name in form.keywordNames.filter(n=>n.trim())" :key="name" :label="name.trim()" :value="name.trim()"/>
+            </el-select>
+            <el-select v-model="field.type" :aria-label="'微信类型 '+(index+1)" placeholder="微信类型"><el-option v-for="type in types" :key="type" :value="type"/></el-select>
+          </template>
+          <el-input v-else v-model="field.key" :aria-label="`微信字段名 ${index + 1}`" maxlength="64" placeholder="实际微信模板变量名" />
           <el-select v-if="form.productId === 'detla'" v-model="field.source" filterable
             :aria-label="`系统数据源 ${index + 1}`" placeholder="选择或搜索系统数据源" no-match-text="没有匹配的数据源">
             <el-option-group v-for="group in sourceGroups" :key="group.name" :label="group.name">
@@ -101,7 +108,7 @@
           <el-input v-else v-model="field.source" :aria-label="`系统数据源 ${index + 1}`" maxlength="64" placeholder="填写该软件支持的数据源" />
           <el-button text type="danger" @click="form.fields.splice(index,1)">删除</el-button>
         </div>
-        <el-button plain size="small" @click="form.fields.push({key:'',source:''})">添加字段</el-button>
+        <el-button plain size="small" @click="form.fields.push({key:'',label:'',type:'',source:''})">添加字段</el-button>
         <el-form-item label="消息点击链接（选填）"><el-input v-model="form.url" maxlength="2000" placeholder="客户域名下的页面地址，由客户实例可再覆盖" /></el-form-item>
         <div class="form-grid">
           <el-form-item label="小程序 AppID（选填）"><el-input v-model="form.miniAppId" maxlength="64" /></el-form-item>
@@ -114,6 +121,8 @@
 </template>
 
 <script setup>
+import WechatSchemeConversion from './WechatSchemeConversion.vue'
+import {semanticPlan,types} from '../server/wechat-semantic-plan.mjs'
 import sourceCatalog from '../server/wechat-notification-sources.json'
 import { defaultWechatTemplateRows } from '../server/wechat-template-defaults.mjs'
 import ReadRegion from './ReadRegion.vue'
@@ -128,6 +137,8 @@ const rows = ref([]), busy = ref(false), saving = ref(false), dialog = ref(false
 const roleFilter = ref(''), previewOpen = ref(false), previewRow = ref(null), fieldSuggestions = ref([])
 const form = reactive({ templateIdShort:'', keywordNames:[], id: '', productId: 'detla', role: 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' })
 const visibleRows = computed(() => roleFilter.value ? rows.value.filter(row => row.role === roleFilter.value) : rows.value)
+const conversionRow=ref(null)
+const semantic=computed(()=>form.productId==='detla' && (!form.id || form.mappingMode==='SEMANTIC'))
 const scopeLocked = computed(() => Boolean(form.id || fieldSuggestions.value.length))
 const sourceGroups = computed(() => {
   const suggestion = defaultWechatTemplateRows({ id: form.productId }).find(row => row.role === form.role && row.scenario === form.scenario)
@@ -153,13 +164,13 @@ async function load() {
 function open(row = null) {
   const isDefault = row?.source === 'DEFAULT'
   fieldSuggestions.value = isDefault ? row.fieldSuggestions : []
-  Object.assign(form, { templateIdShort:'', keywordNames:[], id: '', productId: row?.product_id || props.products[0]?.id || 'detla', role: roleFilter.value || 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' }, row ? {
+  Object.assign(form, { mappingMode:row?.mappingMode,expectedVersion:row?.version,templateIdShort:'', keywordNames:[], id: '', productId: row?.product_id || props.products[0]?.id || 'detla', role: roleFilter.value || 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' }, row ? {
     id: isDefault ? '' : row.id, productId: row.product_id, role: row.role, scenario: row.scenario, name: row.name, templateHint: row.template_hint || '',
     templateIdShort:row.templateIdShort, keywordNames:[...row.keywordNames],
-    fields: Object.entries(row.fields || {}).map(([key, source]) => ({ key, source })), url: row.url || '',
+    fields: row.mappingMode === 'SEMANTIC' ? row.fieldSuggestions.map(x=>({...x})) : Object.entries(row.fields || {}).map(([key, source]) => ({ key, source })), url: row.url || '',
     miniAppId: row.miniprogram?.appid || '', miniPagepath: row.miniprogram?.pagepath || '', status: isDefault ? 'DRAFT' : row.status
   } : {})
-  if (!form.fields.length && form.status !== 'DISABLED') form.fields = [{ key: '', source: '' }]
+  if (!form.fields.length && form.status !== 'DISABLED') form.fields = [{ key: '', label:'', type:'', source: '' }]
   dialog.value = true
 }
 function moveKeyword(index, offset) {
@@ -176,19 +187,24 @@ function customizeDefault() {
 }
 async function save() {
   if (!form.name.trim()) return ElMessage.warning('请填写方案名称')
-  const entries = form.fields.map(item => [item.key.trim(), item.source.trim()]).filter(([key, source]) => key || source)
+  const entries = semantic.value ? [] : form.fields.map(item => [item.key.trim(), item.source.trim()]).filter(([key, source]) => key || source)
   if (entries.some(([key, source]) => !key || !source)) return ElMessage.warning('请补全字段名和数据源，或删除未填完的映射')
   if (new Set(entries.map(([key]) => key)).size !== entries.length) return ElMessage.warning('微信字段名不能重复')
-  if (!entries.length && form.status !== 'DISABLED') return ElMessage.warning('至少配置一个字段映射')
+  if (!semantic.value && !entries.length && form.status !== 'DISABLED') return ElMessage.warning('至少配置一个字段映射')
   if (Boolean(form.miniAppId.trim()) !== Boolean(form.miniPagepath.trim())) return ElMessage.warning('小程序 AppID 和页面路径需要同时填写')
   const templateIdShort = form.templateIdShort.trim()
   const keywordNames = form.keywordNames.map(name => name.trim())
-  if (keywordNames.length && !templateIdShort) return ElMessage.warning('配置标准库关键词时须填写短编号')
+  if (keywordNames.length && !templateIdShort && !semantic.value) return ElMessage.warning('配置标准库关键词时须填写短编号')
   if (keywordNames.includes('') || new Set(keywordNames).size !== keywordNames.length) return ElMessage.warning('请填写不重复的关键词，或移除空行')
   const fields = Object.fromEntries(entries)
   saving.value = true
   try {
     const body = { productId: form.productId, role: form.role, scenario: form.scenario, name: form.name, templateHint: form.templateHint, templateIdShort, keywordNames, fields, url: form.url, miniprogram: form.miniAppId ? { appid: form.miniAppId, pagepath: form.miniPagepath } : {}, status: form.status }
+    if(form.id) body.expectedVersion=form.expectedVersion
+    if(semantic.value){
+      body.mappingMode='SEMANTIC'
+      body.fieldSuggestions=semanticPlan(keywordNames,form.fields.map(({label,type,source})=>({label,type,source})),sourceCatalog)
+    }
     if (form.id) await props.api(`/wechat-template-schemes/${form.id}`, { method: 'PUT', body })
     else await props.api('/wechat-template-schemes', { method: 'POST', body })
     dialog.value = false
@@ -219,5 +235,6 @@ onMounted(load)
 .keyword-row .el-button { margin:0; }
 .field-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; margin:6px 0 8px; font-size:13px; font-weight:700; }.field-heading small { color:var(--el-text-color-secondary); font-size:12px; font-weight:400; }
 .field-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:8px; margin-bottom:8px; }
-@media(max-width:560px){.section-head{align-items:flex-start;flex-direction:column}.form-grid,.form-grid.three{grid-template-columns:1fr}.field-row{grid-template-columns:1fr auto}.field-row>:first-child{grid-column:1/-1}}
+.field-row.semantic{grid-template-columns:repeat(3,minmax(0,1fr)) auto}
+@media(max-width:560px){.section-head{align-items:flex-start;flex-direction:column}.form-grid,.form-grid.three{grid-template-columns:1fr}.field-row,.field-row.semantic{grid-template-columns:minmax(0,1fr) auto}.field-row>:first-child{grid-column:1/-1}}
 </style>

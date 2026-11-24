@@ -89,6 +89,7 @@ try{
      const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2)
      assert.equal(overflow,false,item.name+' '+name+' horizontal overflow')
    }
+   if(item.name==='PC-Chrome')store.management.saveWechatTemplateScheme({role:'CS',scenario:'new_order',name:'转换测试夹具',status:'ACTIVE',fields:{thing7:'productName',time3:'time'}},'qa')
    await navigate('公众号模板')
    await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)
    await expect(page).toHaveURL(/#wechatTemplates$/)
@@ -125,7 +126,10 @@ try{
        await editor.getByRole('textbox',{name:'关键词 '+(index+1),exact:true}).fill(name)
      }
      await editor.getByRole('button',{name:'上移关键词 2'}).click()
-     await editor.getByRole('textbox',{name:'微信字段名 1'}).fill('thing1')
+     const choose=async (i,label,type)=>{await editor.locator('.el-select').filter({has:page.getByRole('combobox',{name:'映射关键词 '+i,exact:true})}).click();await page.getByRole('option',{name:label,exact:true}).click();await editor.locator('.el-select').filter({has:page.getByRole('combobox',{name:'微信类型 '+i,exact:true})}).click();await page.getByRole('option',{name:type,exact:true}).click()}
+     await choose(1,'服务','thing')
+     await editor.getByRole('button',{name:'添加字段'}).click();await choose(2,'单号','character_string')
+     const second=editor.getByRole('combobox',{name:'系统数据源 2'});await second.click();await second.fill('orderNo');await page.getByRole('option',{name:/订单号.*orderNo/}).click()
      const picker=editor.getByRole('combobox',{name:'系统数据源 1'})
      await picker.click()
      await picker.fill('正文')
@@ -138,6 +142,14 @@ try{
      await expect(saved.getByRole('textbox',{name:'关键词 2',exact:true})).toHaveValue('单号')
      await expect(saved.getByText(/业务正文摘要.*message/)).toBeVisible()
      await saved.getByRole('button',{name:'取消',exact:true}).click()
+     const fixed=page.getByRole('row').filter({hasText:'转换测试夹具'});await fixed.getByRole('button',{name:'转换预览'}).click()
+     const cv=page.getByRole('dialog',{name:'转换固定变量映射'}),input=cv.getByRole('textbox',{name:'脱敏字段清单'}),apply=cv.getByRole('button',{name:'确认转换'})
+     await input.fill('{"schema":"wechat-template-labels-v1","fields":[]}');await cv.getByRole('button',{name:'预览转换'}).click();await expect(cv.getByRole('alert')).toBeVisible()
+     await expect(apply).toBeDisabled()
+     await input.fill(JSON.stringify({schema:'wechat-template-labels-v1',fields:[{key:'time3',type:'time',label:'时间'},{key:'thing7',type:'thing',label:'商品名称'}]}))
+     await cv.getByRole('button',{name:'预览转换'}).click();await expect(cv.getByRole('row').filter({hasText:'thing7'})).toContainText('productName');await expect(apply).toBeDisabled()
+     await cv.getByText(/已核对所选公众号目录/).click();await expect(cv.getByRole('checkbox')).toBeChecked();await apply.click();await expect(cv).toBeHidden();await expect(fixed).toContainText('v2');await expect(fixed.getByRole('button',{name:'转换预览'})).toHaveCount(0)
+
    }
    await navigate('微信开放平台')
    await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)

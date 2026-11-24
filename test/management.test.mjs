@@ -336,3 +336,14 @@ test('software registration does not require GitHub while version checks remain 
   assert.throws(()=>store.management.saveProduct(null,{id:'bad-token',name:'错误配置',kind:'WEB',repository:'',githubToken:'github_pat_'+'a'.repeat(30)},'owner'),/先填写 GitHub 仓库/)
  }finally{f.close()}
 })
+
+test('签名项目声明下发自定义 SEMANTIC 模式且不包含账号目录变量',()=>{
+ const f=setup();try{
+  const {store,instance}=f,fieldSuggestions=[{label:'商品名称',type:'thing',source:'productName'}]
+  const row=store.management.saveWechatTemplateScheme({role:'CS',scenario:'new_order',name:'夹具',mappingMode:'SEMANTIC',fields:{},fieldSuggestions,keywordNames:['商品名称'],status:'ACTIVE'},'owner')
+  const {format,payload,signature}=store.reportVersion(store.management.identity(instance,'owner'),'1.0.0').project
+  assert(verify(null,Buffer.from(format+'.'+payload),createPublicKey(store.key),Buffer.from(signature,'base64url')))
+  const entry=JSON.parse(Buffer.from(payload,'base64url')).wechatTemplates.schemes.find(x=>x.id===row.id)
+  assert.deepEqual([entry.mappingMode,entry.version,entry.fields,entry.keywordNames,entry.fieldSuggestions],['SEMANTIC',1,{},['商品名称'],fieldSuggestions])
+ }finally{f.close()}
+})
