@@ -149,6 +149,13 @@ try{
      await input.fill(JSON.stringify({schema:'wechat-template-labels-v1',fields:[{key:'time3',type:'time',label:'时间'},{key:'thing7',type:'thing',label:'商品名称'}]}))
      await cv.getByRole('button',{name:'预览转换'}).click();await expect(cv.getByRole('row').filter({hasText:'thing7'})).toContainText('productName');await expect(apply).toBeDisabled()
      await cv.getByText(/已核对所选公众号目录/).click();await expect(cv.getByRole('checkbox')).toBeChecked();await apply.click();await expect(cv).toBeHidden();await expect(fixed).toContainText('v2');await expect(fixed.getByRole('button',{name:'转换预览'})).toHaveCount(0)
+     const resetButton=fixed.getByRole('button',{name:'重置为系统默认',exact:true}), confirmBox=page.getByRole('dialog',{name:'重置为系统默认'})
+     await resetButton.click();await expect(confirmBox).toContainText('客服 / 新订单');await confirmBox.getByRole('button',{name:'取消',exact:true}).click()
+     await expect(fixed).toContainText('v2');await resetButton.click();await confirmBox.getByRole('button',{name:'确认重置'}).click()
+     await expect(fixed).toHaveCount(0)
+     const restored=page.getByRole('row').filter({hasText:'客服 · 新订单跟进'})
+     await expect(restored).toContainText('系统默认');await expect(restored.getByRole('button',{name:'重置为系统默认'})).toHaveCount(0)
+
 
    }
    await navigate('微信开放平台')

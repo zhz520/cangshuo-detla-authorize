@@ -34,7 +34,7 @@
       <el-table-column label="操作" width="190" fixed="right">
         <template #default="{ row }">
           <el-button v-if="row.source === 'DEFAULT'" link type="primary" @click="showPreview(row)">查看示例</el-button>
-          <template v-else><el-button link type="primary" @click="open(row)">编辑</el-button><el-button v-if="row.product_id==='detla' && !row.mappingMode && Object.keys(row.fields).length" link @click="conversionRow=row">转换预览</el-button><el-button link type="danger" @click="remove(row)">删除</el-button></template>
+          <template v-else><el-button link type="primary" @click="open(row)">编辑</el-button><el-button v-if="row.product_id==='detla' && !row.mappingMode && Object.keys(row.fields).length" link @click="conversionRow=row">转换预览</el-button><el-button link :type="hasDefault(row) ? 'primary' : 'danger'" :loading="removingId === row.id" :disabled="!!removingId" @click="remove(row)">{{ hasDefault(row) ? '重置为系统默认' : '删除' }}</el-button></template>
         </template>
       </el-table-column>
     </el-table>
@@ -138,6 +138,9 @@ const roleFilter = ref(''), previewOpen = ref(false), previewRow = ref(null), fi
 const form = reactive({ templateIdShort:'', keywordNames:[], id: '', productId: 'detla', role: 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' })
 const visibleRows = computed(() => roleFilter.value ? rows.value.filter(row => row.role === roleFilter.value) : rows.value)
 const conversionRow=ref(null)
+const removingId = ref('')
+const defaultScopes = new Set(defaultWechatTemplateRows({ id: 'detla' }).map(r => JSON.stringify([r.product_id, r.role, r.scenario])))
+const hasDefault = row => defaultScopes.has(JSON.stringify([row.product_id, row.role, row.scenario]))
 const semantic=computed(()=>form.productId==='detla' && (!form.id || form.mappingMode==='SEMANTIC'))
 const scopeLocked = computed(() => Boolean(form.id || fieldSuggestions.value.length))
 const sourceGroups = computed(() => {
@@ -213,8 +216,22 @@ async function save() {
   } catch (error) { ElMessage.error(error?.message || '模板方案保存失败') } finally { saving.value = false }
 }
 async function remove(row) {
-  try { await ElMessageBox.confirm(`确认删除“${row.name}”？如有对应的系统默认方案，将恢复默认；客户实例已保存的映射不受影响。`, '删除模板方案', { type: 'warning' }) } catch { return }
-  try { await props.api(`/wechat-template-schemes/${row.id}`, { method: 'DELETE' }); ElMessage.success('模板方案已删除'); await load() } catch (error) { ElMessage.error(error?.message || '删除失败') }
+  if (removingId.value || row.source === 'DEFAULT') return
+  const reset = hasDefault(row)
+  const title = reset ? '重置为系统默认' : '删除模板方案'
+  const subject = [row.product_name, roleLabel(row.role), scenarioLabel(row.scenario)].join(' / ')
+  const message = reset
+    ? `确定将「${subject}」恢复为系统默认方案？此操作会移除当前自定义配置，不会改动客户已手工保存的公众号映射。`
+    : `确定删除「${row.name}」？该场景没有系统默认方案。`
+  try { await ElMessageBox.confirm(message, title, { type: 'warning', confirmButtonText: reset ? '确认重置' : '确认删除', cancelButtonText: '取消' }) } catch { return }
+  if (removingId.value) return
+  removingId.value = row.id
+  try {
+    await props.api(`/wechat-template-schemes/${row.id}`, { method: 'DELETE' })
+    await load()
+    ElMessage.success(reset ? '已恢复系统默认方案' : '模板方案已删除')
+  } catch (error) { ElMessage.error(error?.message || (reset ? '重置失败' : '删除失败')) }
+  finally { removingId.value = '' }
 }
 onMounted(load)
 </script>
