@@ -6,7 +6,7 @@ import { motionMs, useReadFeedback } from '../src/read-feedback.js'
 import { motionCss } from '../server/presentation/motion.mjs'
 const read = file => readFileSync(new URL('../'+file, import.meta.url),'utf8')
 test('pinned motion v1 tokens retain the same time scale after minification', () => {
-  for (const [key,value] of Object.entries({enter:'180ms',feedback:'160ms',distance:'4px',ease:'cubic-bezier(.2,.7,.2,1)',pulse:'1400ms'}))
+  for (const [key,value] of Object.entries({enter:'300ms',back:'240ms',tab:'200ms',feedback:'160ms',distance:'16px',ease:'cubic-bezier(.16,1,.3,1)',pulse:'1400ms'}))
     assert.ok(motionCss.includes('--delta-motion-'+key+': '+value+';'))
   assert.equal(motionMs(' 180ms'),180)
   assert.equal(motionMs('.18s'),180)

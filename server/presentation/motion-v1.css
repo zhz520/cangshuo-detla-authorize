@@ -1,12 +1,14 @@
 :root {
-  --delta-motion-enter: 180ms;
+  --delta-motion-enter: 300ms;
+  --delta-motion-back: 240ms;
+  --delta-motion-tab: 200ms;
   --delta-motion-feedback: 160ms;
-  --delta-motion-distance: 4px;
-  --delta-motion-ease: cubic-bezier(.2,.7,.2,1);
+  --delta-motion-distance: 16px;
+  --delta-motion-ease: cubic-bezier(.16,1,.3,1);
   --delta-motion-pulse: 1400ms;
 }
 @keyframes authority-enter {
-  from { opacity: .72; transform: translateY(var(--delta-motion-distance)); }
+  from { opacity: .76; transform: translate3d(0,calc(var(--delta-motion-distance) * .5),0); }
   to { opacity: 1; transform: none; }
 }
 @keyframes authority-pulse { 50% { opacity: .5; } }
