@@ -89,13 +89,16 @@
           </el-select>
           <small class="status-help" v-if="form.status !== 'ACTIVE'">保存为草稿或停用后，不下发本方案，也不回退到系统默认。</small>
         </el-form-item>
-        <div class="field-heading"><span>字段映射</span><small>填写实际微信字段名和系统数据源。停用时可留空。</small></div>
-        <p v-if="fieldSuggestions.length" class="muted field-guide">
-          建议数据源：<span v-for="field in fieldSuggestions" :key="field.source">{{ field.label }} <code>{{ field.source }}</code></span>
-        </p>
+        <div class="field-heading"><span>字段映射</span><small>左侧填写微信模板变量名，右侧选择要发送的业务数据。</small></div>
         <div v-for="(field,index) in form.fields" :key="index" class="field-row">
           <el-input v-model="field.key" :aria-label="`微信字段名 ${index + 1}`" maxlength="64" placeholder="实际微信模板变量名" />
-          <el-input v-model="field.source" :aria-label="`系统数据源 ${index + 1}`" maxlength="64" placeholder="例如 orderNo" />
+          <el-select v-if="form.productId === 'detla'" v-model="field.source" filterable
+            :aria-label="`系统数据源 ${index + 1}`" placeholder="选择或搜索系统数据源" no-match-text="没有匹配的数据源">
+            <el-option-group v-for="group in sourceGroups" :key="group.name" :label="group.name">
+              <el-option v-for="item in group.items" :key="item.source" :value="item.source" :label="item.label + ' · ' + item.source" />
+            </el-option-group>
+          </el-select>
+          <el-input v-else v-model="field.source" :aria-label="`系统数据源 ${index + 1}`" maxlength="64" placeholder="填写该软件支持的数据源" />
           <el-button text type="danger" @click="form.fields.splice(index,1)">删除</el-button>
         </div>
         <el-button plain size="small" @click="form.fields.push({key:'',source:''})">添加字段</el-button>
@@ -111,6 +114,8 @@
 </template>
 
 <script setup>
+import sourceCatalog from '../server/wechat-notification-sources.json'
+import { defaultWechatTemplateRows } from '../server/wechat-template-defaults.mjs'
 import ReadRegion from './ReadRegion.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -124,6 +129,17 @@ const roleFilter = ref(''), previewOpen = ref(false), previewRow = ref(null), fi
 const form = reactive({ templateIdShort:'', keywordNames:[], id: '', productId: 'detla', role: 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' })
 const visibleRows = computed(() => roleFilter.value ? rows.value.filter(row => row.role === roleFilter.value) : rows.value)
 const scopeLocked = computed(() => Boolean(form.id || fieldSuggestions.value.length))
+const sourceGroups = computed(() => {
+  const suggestion = defaultWechatTemplateRows({ id: form.productId }).find(row => row.role === form.role && row.scenario === form.scenario)
+  const preferred = new Set(suggestion?.fieldSuggestions.map(f => f.source))
+  const groups = new Map()
+  for (const item of sourceCatalog) {
+    const name = preferred.has(item.source) ? '当前场景常用' : item.group
+    if (!groups.has(name)) groups.set(name, [])
+    groups.get(name).push(item)
+  }
+  return [...groups].sort(([a], [b]) => Number(b === '当前场景常用') - Number(a === '当前场景常用')).map(([name, items]) => ({ name, items }))
+})
 function roleLabel(value) { return roles[value] || value }
 function scenarioLabel(value) { return scenarios[value] || value }
 
@@ -202,7 +218,6 @@ onMounted(load)
 .keyword-row { display:grid; grid-template-columns:minmax(0,1fr) repeat(3,auto); align-items:center; gap:4px; margin-bottom:8px; }
 .keyword-row .el-button { margin:0; }
 .field-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; margin:6px 0 8px; font-size:13px; font-weight:700; }.field-heading small { color:var(--el-text-color-secondary); font-size:12px; font-weight:400; }
-.field-guide { display:flex; flex-wrap:wrap; gap:4px 12px; margin:0 0 10px; }
 .field-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:8px; margin-bottom:8px; }
 @media(max-width:560px){.section-head{align-items:flex-start;flex-direction:column}.form-grid,.form-grid.three{grid-template-columns:1fr}.field-row{grid-template-columns:1fr auto}.field-row>:first-child{grid-column:1/-1}}
 </style>

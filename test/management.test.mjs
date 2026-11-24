@@ -188,6 +188,7 @@ test('公众号自定义方案按软件、角色和场景覆盖默认，草稿�
   assert.equal(published.fieldSuggestions,undefined)
   assert.throws(()=>store.management.saveWechatTemplateScheme({productId:'detla',role:'ADMIN',scenario:'new_order',name:'重复',fields:{thing1:'message'}},'owner'),/已经有模板方案/)
   assert.throws(()=>store.management.saveWechatTemplateScheme({productId:'detla',role:'ADMIN',scenario:'order_status',name:'非法字段',fields:{bad_field:'message'}},'owner'),/不是微信官方支持的类型/)
+  assert.throws(()=>store.management.saveWechatTemplateScheme({...body,fields:{thing1:'unknownSource'}},'owner',created.id),/系统数据源不在电竞系统目录中/)
   const disabled=store.management.saveWechatTemplateScheme({...body,fields:undefined,status:'DISABLED'},'owner',created.id)
   assert.equal(disabled.version,3)
   assert.equal(pick(store.management.wechatTemplateSchemes('detla')).status,'DISABLED')

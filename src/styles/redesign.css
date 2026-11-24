@@ -327,7 +327,8 @@ a { color: var(--sx-primary); }
   --el-dialog-margin-top: 0;
   display: flex;
   flex-direction: column;
-  margin: 0 !important;
+  margin: auto !important;
+  max-width: 100%;
   max-height: calc(100vh - var(--admin-dialog-gap) - var(--admin-dialog-gap));
   max-height: calc(100dvh - var(--admin-dialog-gap) - var(--admin-dialog-gap));
 }

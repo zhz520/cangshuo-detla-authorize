@@ -92,6 +92,28 @@ try{
    await navigate('公众号模板')
    await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)
    await expect(page).toHaveURL(/#wechatTemplates$/)
+   await page.getByRole('button',{name:'新增方案',exact:true}).click()
+   const newScheme=page.getByRole('dialog',{name:'新增模板方案'})
+   await newScheme.waitFor()
+   await newScheme.evaluate(async el=>{await Promise.all(el.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{})))})
+   const center=await newScheme.locator('.el-dialog').evaluate(el=>{
+     const r=el.getBoundingClientRect()
+     return {dx:Math.abs(r.x+r.width/2-innerWidth/2),dy:Math.abs(r.y+r.height/2-innerHeight/2),width:r.width,view:innerWidth}
+   })
+   assert.ok(center.dx<=2 && center.dy<=2 && center.width<=center.view, item.name+' template dialog geometry '+JSON.stringify(center))
+   if(item.name==='PC-Chrome'){
+     const picker=newScheme.getByRole('combobox',{name:'系统数据源 1'})
+     await picker.click()
+     await expect(page.getByRole('option')).toHaveCount(78)
+     await picker.fill('withdrawAmount')
+     await expect(page.getByRole('option')).toHaveCount(1)
+     await page.getByRole('option',{name:/提现金额.*withdrawAmount/}).click()
+     await expect(newScheme.getByText(/提现金额.*withdrawAmount/)).toBeVisible()
+     await picker.click()
+     await page.screenshot({path:path.join(output,'template-source-picker.png'),animations:'disabled'})
+     await picker.press('Escape')
+   }
+   await newScheme.getByRole('button',{name:'取消',exact:true}).click()
    if(item.name==='PC-Chrome'){
      const row=page.getByRole('row').filter({hasText:'管理员 · 新订单待处理'})
      await row.getByRole('button',{name:'查看示例'}).click()
@@ -104,13 +126,17 @@ try{
      }
      await editor.getByRole('button',{name:'上移关键词 2'}).click()
      await editor.getByRole('textbox',{name:'微信字段名 1'}).fill('thing1')
-     await editor.getByRole('textbox',{name:'系统数据源 1'}).fill('message')
+     const picker=editor.getByRole('combobox',{name:'系统数据源 1'})
+     await picker.click()
+     await picker.fill('正文')
+     await page.getByRole('option',{name:/业务正文摘要.*message/}).click()
      await editor.getByRole('button',{name:'保存方案'}).click()
      await row.getByRole('button',{name:'编辑'}).click()
      const saved=page.getByRole('dialog',{name:'编辑模板方案'})
      await expect(saved.getByLabel('标准模板库短编号（选填）')).toHaveValue('TEST001')
      await expect(saved.getByRole('textbox',{name:'关键词 1',exact:true})).toHaveValue('服务')
      await expect(saved.getByRole('textbox',{name:'关键词 2',exact:true})).toHaveValue('单号')
+     await expect(saved.getByText(/业务正文摘要.*message/)).toBeVisible()
      await saved.getByRole('button',{name:'取消',exact:true}).click()
    }
    await navigate('微信开放平台')

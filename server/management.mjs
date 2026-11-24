@@ -1,3 +1,4 @@
+import sourceCatalog from './wechat-notification-sources.json' with { type: 'json' }
 import { createPrivateKey, createPublicKey, randomUUID, sign } from 'node:crypto'
 import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
@@ -226,7 +227,7 @@ export class Management {
     if (templateHint.length > 160) fail('微信模板标题提示最多 160 字符')
     const status = String(body.status || 'DRAFT').toUpperCase()
     if (!['DRAFT','ACTIVE','DISABLED'].includes(status)) fail('模板方案状态不正确')
-    const fields = this.wechatTemplateFields(body.fields ?? {}, status === 'DISABLED')
+    const fields = this.wechatTemplateFields(body.fields ?? {}, status === 'DISABLED', productId)
     const url = String(body.url || '').trim()
     if (url) this.wechatTemplateUrl(url)
     let miniprogram = body.miniprogram && typeof body.miniprogram === 'object' && !Array.isArray(body.miniprogram) ? body.miniprogram : {}
@@ -262,7 +263,7 @@ export class Management {
       return {id}
     })
   }
-  wechatTemplateFields(value, allowEmpty = false) {
+  wechatTemplateFields(value, allowEmpty, productId) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('请配置模板字段映射')
     const entries = Object.entries(value)
     if ((!entries.length && !allowEmpty) || entries.length > 20) fail('模板字段映射须为 1 至 20 项')
@@ -271,6 +272,7 @@ export class Management {
       const key = String(rawKey || '').trim(), source = String(rawSource || '').trim()
       if (!/^[A-Za-z_]+[0-9]*$/.test(key) || !prefixes.some(prefix => key.startsWith(prefix))) fail(`模板字段 ${key || '(空)'} 不是微信官方支持的类型`)
       if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(source)) fail(`模板字段 ${key} 的系统数据源格式不正确`)
+      if (productId === 'detla' && !sourceCatalog.some(item => item.source === source)) fail(`模板字段 ${key} 的系统数据源不在电竞系统目录中，请重新选择`)
       if (Object.hasOwn(result,key)) fail(`模板字段 ${key} 重复`)
       result[key] = source
     }
