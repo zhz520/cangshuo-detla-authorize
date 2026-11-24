@@ -31,10 +31,11 @@
           <template v-else><span>v{{ row.version }}</span> <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'info'" size="small">{{ statusLabels[row.status] || row.status }}</el-tag></template>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="190" fixed="right">
+      <el-table-column label="操作" width="205" fixed="right">
         <template #default="{ row }">
           <el-button v-if="row.source === 'DEFAULT'" link type="primary" @click="showPreview(row)">查看示例</el-button>
           <template v-else><el-button link type="primary" @click="open(row)">编辑</el-button><el-button v-if="row.product_id==='detla' && !row.mappingMode && Object.keys(row.fields).length" link @click="conversionRow=row">转换预览</el-button><el-button link :type="hasDefault(row) ? 'primary' : 'danger'" :loading="removingId === row.id" :disabled="!!removingId" @click="remove(row)">{{ hasDefault(row) ? '重置为系统默认' : '删除' }}</el-button></template>
+          <el-button link type="primary" @click="copyScheme(row)">复制配置</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -56,12 +57,12 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="dialog" :title="form.id ? '编辑模板方案' : '新增模板方案'" width="min(760px,96vw)" append-to-body align-center destroy-on-close>
+    <el-dialog v-model="dialog" :title="copyFrom ? '复制模板方案' : form.id ? '编辑模板方案' : '新增模板方案'" width="min(760px,96vw)" append-to-body align-center destroy-on-close>
       <el-form label-position="top" class="scheme-form">
         <div class="form-grid three">
-          <el-form-item label="软件"><el-select v-model="form.productId" :disabled="scopeLocked"><el-option v-for="item in products" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
-          <el-form-item label="接收角色"><el-select v-model="form.role" :disabled="scopeLocked"><el-option v-for="(label,value) in roles" :key="value" :label="label" :value="value" /></el-select></el-form-item>
-          <el-form-item label="业务场景"><el-select v-model="form.scenario" :disabled="scopeLocked"><el-option v-for="(label,value) in scenarios" :key="value" :label="label" :value="value" /></el-select></el-form-item>
+          <el-form-item label="软件"><el-select v-model="form.productId" :disabled="scopeLocked || !!copyFrom"><el-option v-for="item in products" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
+          <el-form-item label="接收角色"><el-select v-model="form.role" :disabled="scopeLocked" @change="copyFrom && (form.scenario = '')"><el-option v-for="(label,value) in roles" :key="value" :label="label" :value="value" /></el-select></el-form-item>
+          <el-form-item label="业务场景"><el-select v-model="form.scenario" :disabled="scopeLocked"><el-option v-for="(label,value) in scenarios" :key="value" :label="label" :value="value" :disabled="!!copyFrom && !canCopyTo(value)" /></el-select></el-form-item>
         </div>
         <div class="form-grid">
           <el-form-item label="方案名称"><el-input v-model="form.name" maxlength="80" placeholder="例如：管理员 · 新订单" /></el-form-item>
@@ -83,7 +84,7 @@
           <el-button plain size="small" :disabled="form.keywordNames.length >= 20" @click="form.keywordNames.push('')">添加关键词</el-button>
         </fieldset>
         <el-form-item label="方案状态">
-          <el-select v-model="form.status">
+          <el-select v-model="form.status" :disabled="!!copyFrom">
             <el-option label="草稿" value="DRAFT" />
             <el-option label="发布" value="ACTIVE" />
             <el-option label="停用" value="DISABLED" />
@@ -93,7 +94,7 @@
         <div class="field-heading"><span>字段映射</span><small>{{ semantic ? '为每个已选关键词选择微信类型和业务数据。' : '保留原方案的固定变量名和业务数据。' }}</small></div>
         <div v-for="(field,index) in form.fields" :key="index" class="field-row" :class="{semantic}">
           <template v-if="semantic">
-            <el-select v-model="field.label" :aria-label="'映射关键词 '+(index+1)" placeholder="选择已选关键词">
+            <el-select v-model="field.label" :aria-label="'映射关键词 '+(index+1)" :placeholder="field.key ? field.key + '：选择对应关键词' : '选择已选关键词'">
               <el-option v-for="name in form.keywordNames.filter(n=>n.trim())" :key="name" :label="name.trim()" :value="name.trim()"/>
             </el-select>
             <el-select v-model="field.type" :aria-label="'微信类型 '+(index+1)" placeholder="微信类型"><el-option v-for="type in types" :key="type" :value="type"/></el-select>
@@ -115,7 +116,7 @@
           <el-form-item label="小程序页面路径（选填）"><el-input v-model="form.miniPagepath" maxlength="200" /></el-form-item>
         </div>
       </el-form>
-      <template #footer><el-button @click="dialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存方案</el-button></template>
+      <template #footer><el-button @click="dialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="save">{{ copyFrom ? '保存副本草稿' : '保存方案' }}</el-button></template>
     </el-dialog>
   </section>
 </template>
@@ -137,7 +138,7 @@ const rows = ref([]), busy = ref(false), saving = ref(false), dialog = ref(false
 const roleFilter = ref(''), previewOpen = ref(false), previewRow = ref(null), fieldSuggestions = ref([])
 const form = reactive({ templateIdShort:'', keywordNames:[], id: '', productId: 'detla', role: 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' })
 const visibleRows = computed(() => roleFilter.value ? rows.value.filter(row => row.role === roleFilter.value) : rows.value)
-const conversionRow=ref(null)
+const conversionRow=ref(null), copyFrom=ref(null)
 const removingId = ref('')
 const defaultScopes = new Set(defaultWechatTemplateRows({ id: 'detla' }).map(r => JSON.stringify([r.product_id, r.role, r.scenario])))
 const hasDefault = row => defaultScopes.has(JSON.stringify([row.product_id, row.role, row.scenario]))
@@ -165,6 +166,7 @@ async function load() {
   try { rows.value = await props.api('/wechat-template-schemes'); readOnce.value=true } catch (error) { readError.value = error?.message || '模板方案加载失败' } finally { busy.value = false }
 }
 function open(row = null) {
+  copyFrom.value = null
   const isDefault = row?.source === 'DEFAULT'
   fieldSuggestions.value = isDefault ? row.fieldSuggestions : []
   Object.assign(form, { mappingMode:row?.mappingMode,expectedVersion:row?.version,templateIdShort:'', keywordNames:[], id: '', productId: row?.product_id || props.products[0]?.id || 'detla', role: roleFilter.value || 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' }, row ? {
@@ -175,6 +177,27 @@ function open(row = null) {
   } : {})
   if (!form.fields.length && form.status !== 'DISABLED') form.fields = [{ key: '', label:'', type:'', source: '' }]
   dialog.value = true
+}
+function canCopyTo(scenario) {
+  if (!scenario || !copyFrom.value) return false
+  if (copyFrom.value.role === form.role && copyFrom.value.scenario === scenario) return false
+  return !rows.value.some(r => r.product_id === form.productId && r.role === form.role && r.scenario === scenario && r.source !== 'DEFAULT')
+}
+function copyScheme(row) {
+  open(row)
+  copyFrom.value = { role: row.role, scenario: row.scenario }
+  fieldSuggestions.value = []
+  Object.assign(form, { id: '', expectedVersion: undefined, status: 'DRAFT', scenario: '', name: row.name.slice(0,75) + '（副本）' })
+  if (row.source === 'DEFAULT') {
+    form.keywordNames = row.fieldSuggestions.map(f => f.label)
+    form.fields = row.fieldSuggestions.map(({label,type,source}) => ({label,type,source}))
+  } else if (row.product_id === 'detla' && row.mappingMode !== 'SEMANTIC') {
+    // A fixed key encodes its type, not its business meaning. Never infer a label from its index.
+    form.fields = form.fields.map(f => {
+      const type = (f.key || '').replace(/\d+$/, '')
+      return { ...f, label: '', type: types.includes(type) ? type : '' }
+    })
+  }
 }
 function moveKeyword(index, offset) {
   const [name] = form.keywordNames.splice(index, 1)
@@ -189,6 +212,8 @@ function customizeDefault() {
   open(previewRow.value)
 }
 async function save() {
+  if (saving.value) return
+  if (copyFrom.value && !canCopyTo(form.scenario)) return ElMessage.warning('请选择未配置自定义方案的其他角色或场景')
   if (!form.name.trim()) return ElMessage.warning('请填写方案名称')
   const entries = semantic.value ? [] : form.fields.map(item => [item.key.trim(), item.source.trim()]).filter(([key, source]) => key || source)
   if (entries.some(([key, source]) => !key || !source)) return ElMessage.warning('请补全字段名和数据源，或删除未填完的映射')
