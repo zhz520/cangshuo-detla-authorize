@@ -1,4 +1,4 @@
-import { semanticPlan, conversionPlan } from './wechat-semantic-plan.mjs'
+import { semanticPlan, conversionPlan, uniqueMappedSources } from './wechat-semantic-plan.mjs'
 import sourceCatalog from './wechat-notification-sources.json' with { type: 'json' }
 import { createPrivateKey, createPublicKey, randomUUID, sign } from 'node:crypto'
 import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -77,8 +77,8 @@ export function repositoryName(value) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) fail('填写 GitHub owner/repository 仓库名称')
   return repository
 }
-function schemeRow({ template_id_short, keyword_names, field_suggestions, ...row }) {
-  return { ...row, ...(field_suggestions != null ? {mappingMode:'SEMANTIC',fieldSuggestions:JSON.parse(field_suggestions)} : {}), source:'CUSTOM', templateIdShort:template_id_short, keywordNames:JSON.parse(keyword_names),
+function schemeRow({ template_id_short, keyword_names, field_suggestions, priority_display_source, ...row }) {
+  return { ...row, ...(field_suggestions != null ? {mappingMode:'SEMANTIC',fieldSuggestions:JSON.parse(field_suggestions)} : {}), source:'CUSTOM', priorityDisplaySource:priority_display_source, templateIdShort:template_id_short, keywordNames:JSON.parse(keyword_names),
     fields:JSON.parse(row.fields), miniprogram:JSON.parse(row.miniprogram) }
 }
 
@@ -211,7 +211,7 @@ export class Management {
   clientWechatTemplates(productId) {
     return {version:1,schemes:this.wechatTemplateSchemes(productId).filter(row=>row.status==='ACTIVE').map(row=>({
       id:row.id,role:row.role,scenario:row.scenario,name:row.name,templateHint:row.template_hint,fields:row.fields,
-      templateIdShort:row.templateIdShort,keywordNames:row.keywordNames,
+      templateIdShort:row.templateIdShort,keywordNames:row.keywordNames,priorityDisplaySource:row.priorityDisplaySource,
       url:row.url,miniprogram:row.miniprogram,version:row.version,source:row.source,
       ...(row.mappingMode==='SEMANTIC'?{mappingMode:'SEMANTIC',fieldSuggestions:row.fieldSuggestions}:{}),
       ...(row.source==='DEFAULT'?{example:row.example,fieldSuggestions:row.fieldSuggestions}:{})
@@ -259,11 +259,14 @@ export class Management {
         body.templateIdShort === undefined ? current?.template_id_short ?? '' : body.templateIdShort,
         body.keywordNames === undefined ? JSON.parse(current?.keyword_names ?? '[]') : body.keywordNames, semantic)
       let suggestions=null
-      if(semantic){try{suggestions=JSON.stringify(semanticPlan(keywordNames,body.fieldSuggestions,sourceCatalog))}catch(e){fail(e.message)}}
+      if(semantic){try{suggestions=semanticPlan(keywordNames,body.fieldSuggestions,sourceCatalog)}catch(e){fail(e.message)}}
+      const priority = body.priorityDisplaySource === undefined ? current?.priority_display_source ?? '' : body.priorityDisplaySource
+      const sources = semantic ? suggestions.map(field => field.source) : Object.values(fields)
+      if (priority !== '' && !uniqueMappedSources(sources).includes(priority)) fail('优先展示字段必须是本方案中只映射一次的系统数据源')
       const nextId = id || randomUUID(), version = current ? current.version + 1 : 1
-      this.db.prepare(`INSERT INTO wechat_template_schemes(id,product_id,role,scenario,name,template_hint,template_id_short,keyword_names,field_suggestions,fields,url,miniprogram,version,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET field_suggestions=excluded.field_suggestions,name=excluded.name,template_hint=excluded.template_hint,template_id_short=excluded.template_id_short,keyword_names=excluded.keyword_names,fields=excluded.fields,url=excluded.url,miniprogram=excluded.miniprogram,version=excluded.version,status=excluded.status,updated_at=excluded.updated_at`)
-        .run(nextId,productId,role,scenario,name,templateHint,templateIdShort,JSON.stringify(keywordNames),suggestions,JSON.stringify(fields),url,JSON.stringify(miniprogram),version,status,current?.created_at||stamp(),stamp())
+      this.db.prepare(`INSERT INTO wechat_template_schemes(id,product_id,role,scenario,name,template_hint,template_id_short,keyword_names,field_suggestions,priority_display_source,fields,url,miniprogram,version,status,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET priority_display_source=excluded.priority_display_source,field_suggestions=excluded.field_suggestions,name=excluded.name,template_hint=excluded.template_hint,template_id_short=excluded.template_id_short,keyword_names=excluded.keyword_names,fields=excluded.fields,url=excluded.url,miniprogram=excluded.miniprogram,version=excluded.version,status=excluded.status,updated_at=excluded.updated_at`)
+        .run(nextId,productId,role,scenario,name,templateHint,templateIdShort,JSON.stringify(keywordNames),semantic ? JSON.stringify(suggestions) : null,priority,JSON.stringify(fields),url,JSON.stringify(miniprogram),version,status,current?.created_at||stamp(),stamp())
       this.store.audit(actor,current?'UPDATE_WECHAT_TEMPLATE_SCHEME':'CREATE_WECHAT_TEMPLATE_SCHEME',nextId,{productId,role,scenario,version,status})
       return this.wechatTemplateScheme(nextId)
     })

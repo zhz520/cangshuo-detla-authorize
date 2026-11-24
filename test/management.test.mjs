@@ -347,3 +347,51 @@ test('签名项目声明下发自定义 SEMANTIC 模式且不包含账号目录�
   assert.deepEqual([entry.mappingMode,entry.version,entry.fields,entry.keywordNames,entry.fieldSuggestions],['SEMANTIC',1,{},['商品名称'],fieldSuggestions])
  }finally{f.close()}
 })
+
+
+for (const mode of ['fixed', 'semantic']) {
+  test(`priorityDisplaySource: ${mode} validates uniqueness, persists and signs the optional preference`, () => {
+    const f = setup()
+    try {
+      const {store, instance} = f, mgmt = store.management
+      const mapping = sources => mode === 'fixed'
+        ? {fields: Object.fromEntries(sources.map((source,i) => ['thing'+(i+1),source]))}
+        : {mappingMode:'SEMANTIC',keywordNames:sources.map((_,i)=>'关键词'+i),
+           fieldSuggestions:sources.map((source,i)=>({label:'关键词'+i,type:'thing',source}))}
+      const body = {role:'CS',scenario:'new_order',name:'优先展示测试',status:'ACTIVE',...mapping(['productName','message'])}
+      const signed = () => {
+        const {format,payload,signature} = store.reportVersion(mgmt.identity(instance,'owner'),'1.0.0').project
+        assert(verify(null,Buffer.from(format+'.'+payload),createPublicKey(store.key),Buffer.from(signature,'base64url')))
+        return JSON.parse(Buffer.from(payload,'base64url')).wechatTemplates.schemes
+      }
+      assert(signed().filter(x=>x.source==='DEFAULT').every(x=>x.priorityDisplaySource===''))
+      const row = mgmt.saveWechatTemplateScheme({...body,priorityDisplaySource:'message'},'owner')
+      const read = () => mgmt.wechatTemplateScheme(row.id)
+      const update = patch => mgmt.saveWechatTemplateScheme({...body,expectedVersion:read().version,...patch},'owner',row.id)
+      assert.equal(read().priorityDisplaySource,'message')
+      assert.equal(mgmt.wechatTemplateSchemes('detla').find(x=>x.id===row.id).priorityDisplaySource,'message')
+      assert.equal(signed().find(x=>x.id===row.id).priorityDisplaySource,'message')
+      assert.equal(update({}).priorityDisplaySource,'message')
+      const version=read().version
+      for(const bad of ['status','thing1',null,[],42]) assert.throws(()=>update({priorityDisplaySource:bad}),/优先展示/)
+      assert.throws(()=>update(mapping(['message','message'])),/优先展示/)
+      assert.throws(()=>update(mapping(['productName'])),/优先展示/)
+      assert.equal(read().version,version)
+      assert.equal(update({...mapping(['message','message']),priorityDisplaySource:''}).priorityDisplaySource,'')
+      assert.equal(signed().find(x=>x.id===row.id).priorityDisplaySource,'')
+      assert.equal(mgmt.saveWechatTemplateScheme({...body,scenario:'order_status'},'owner').priorityDisplaySource,'')
+    } finally { f.close() }
+  })
+}
+
+test('existing custom schemes acquire an empty priority preference on repeated migration',()=>{
+  const f=setup()
+  try {
+    const {db,management}=f.store
+    const row=management.saveWechatTemplateScheme({role:'CS',scenario:'new_order',name:'固定映射',fields:{thing1:'message'}},'owner')
+    db.exec('ALTER TABLE wechat_template_schemes DROP COLUMN priority_display_source')
+    ensureWechatTemplateLibrary(db);ensureWechatTemplateLibrary(db)
+    assert.equal(management.wechatTemplateScheme(row.id).priorityDisplaySource,'')
+    assert.deepEqual(management.wechatTemplateScheme(row.id).fields,{thing1:'message'})
+  } finally { f.close() }
+})

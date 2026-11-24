@@ -110,6 +110,14 @@
           <el-button text type="danger" @click="form.fields.splice(index,1)">删除</el-button>
         </div>
         <el-button plain size="small" @click="form.fields.push({key:'',label:'',type:'',source:''})">添加字段</el-button>
+        <el-form-item label="优先展示字段（选填）">
+          <el-select v-model="form.priorityDisplaySource" aria-label="优先展示字段" aria-describedby="priority-display-note" :empty-values="[null, undefined]">
+            <el-option label="不指定" value="" />
+            <el-option v-for="source in priorityOptions" :key="source" :value="source"
+              :label="form.productId === 'detla' && sourceLabels.has(source) ? sourceLabels.get(source) + ' · ' + source : source" />
+          </el-select>
+          <small id="priority-display-note">仅为本地展示偏好，不代表微信端已生效。</small>
+        </el-form-item>
         <el-form-item label="消息点击链接（选填）"><el-input v-model="form.url" maxlength="2000" placeholder="客户域名下的页面地址，由客户实例可再覆盖" /></el-form-item>
         <div class="form-grid">
           <el-form-item label="小程序 AppID（选填）"><el-input v-model="form.miniAppId" maxlength="64" /></el-form-item>
@@ -123,11 +131,11 @@
 
 <script setup>
 import WechatSchemeConversion from './WechatSchemeConversion.vue'
-import {semanticPlan,types} from '../server/wechat-semantic-plan.mjs'
+import {semanticPlan,types,uniqueMappedSources} from '../server/wechat-semantic-plan.mjs'
 import sourceCatalog from '../server/wechat-notification-sources.json'
 import { defaultWechatTemplateRows } from '../server/wechat-template-defaults.mjs'
 import ReadRegion from './ReadRegion.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const props = defineProps({ api: { type: Function, required: true }, products: { type: Array, default: () => [] } })
@@ -136,13 +144,18 @@ const scenarios = { new_order: '新订单', order_status: '订单状态', refund
 const statusLabels = { ACTIVE: '已发布', DRAFT: '草稿', DISABLED: '已停用' }
 const rows = ref([]), busy = ref(false), saving = ref(false), dialog = ref(false)
 const roleFilter = ref(''), previewOpen = ref(false), previewRow = ref(null), fieldSuggestions = ref([])
-const form = reactive({ templateIdShort:'', keywordNames:[], id: '', productId: 'detla', role: 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' })
+const form = reactive({ priorityDisplaySource:'', templateIdShort:'', keywordNames:[], id: '', productId: 'detla', role: 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' })
 const visibleRows = computed(() => roleFilter.value ? rows.value.filter(row => row.role === roleFilter.value) : rows.value)
 const conversionRow=ref(null), copyFrom=ref(null)
 const removingId = ref('')
 const defaultScopes = new Set(defaultWechatTemplateRows({ id: 'detla' }).map(r => JSON.stringify([r.product_id, r.role, r.scenario])))
 const hasDefault = row => defaultScopes.has(JSON.stringify([row.product_id, row.role, row.scenario]))
 const semantic=computed(()=>form.productId==='detla' && (!form.id || form.mappingMode==='SEMANTIC'))
+const priorityOptions = computed(() => uniqueMappedSources(form.fields.map(field => field.source.trim())))
+const sourceLabels = new Map(sourceCatalog.map(item => [item.source, item.label]))
+watch(priorityOptions, options => {
+  if (!options.includes(form.priorityDisplaySource)) form.priorityDisplaySource = ''
+})
 const scopeLocked = computed(() => Boolean(form.id || fieldSuggestions.value.length))
 const sourceGroups = computed(() => {
   const suggestion = defaultWechatTemplateRows({ id: form.productId }).find(row => row.role === form.role && row.scenario === form.scenario)
@@ -169,7 +182,7 @@ function open(row = null) {
   copyFrom.value = null
   const isDefault = row?.source === 'DEFAULT'
   fieldSuggestions.value = isDefault ? row.fieldSuggestions : []
-  Object.assign(form, { mappingMode:row?.mappingMode,expectedVersion:row?.version,templateIdShort:'', keywordNames:[], id: '', productId: row?.product_id || props.products[0]?.id || 'detla', role: roleFilter.value || 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' }, row ? {
+  Object.assign(form, { priorityDisplaySource:row?.priorityDisplaySource ?? '', mappingMode:row?.mappingMode,expectedVersion:row?.version,templateIdShort:'', keywordNames:[], id: '', productId: row?.product_id || props.products[0]?.id || 'detla', role: roleFilter.value || 'ADMIN', scenario: 'new_order', name: '', templateHint: '', fields: [], url: '', miniAppId: '', miniPagepath: '', status: 'DRAFT' }, row ? {
     id: isDefault ? '' : row.id, productId: row.product_id, role: row.role, scenario: row.scenario, name: row.name, templateHint: row.template_hint || '',
     templateIdShort:row.templateIdShort, keywordNames:[...row.keywordNames],
     fields: row.mappingMode === 'SEMANTIC' ? row.fieldSuggestions.map(x=>({...x})) : Object.entries(row.fields || {}).map(([key, source]) => ({ key, source })), url: row.url || '',
@@ -227,7 +240,7 @@ async function save() {
   const fields = Object.fromEntries(entries)
   saving.value = true
   try {
-    const body = { productId: form.productId, role: form.role, scenario: form.scenario, name: form.name, templateHint: form.templateHint, templateIdShort, keywordNames, fields, url: form.url, miniprogram: form.miniAppId ? { appid: form.miniAppId, pagepath: form.miniPagepath } : {}, status: form.status }
+    const body = { priorityDisplaySource: form.priorityDisplaySource, productId: form.productId, role: form.role, scenario: form.scenario, name: form.name, templateHint: form.templateHint, templateIdShort, keywordNames, fields, url: form.url, miniprogram: form.miniAppId ? { appid: form.miniAppId, pagepath: form.miniPagepath } : {}, status: form.status }
     if(form.id) body.expectedVersion=form.expectedVersion
     if(semantic.value){
       body.mappingMode='SEMANTIC'

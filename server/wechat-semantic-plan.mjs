@@ -3,6 +3,13 @@ const exact = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) && Ob
 const labelOK = s => typeof s === 'string' && s === s.trim() && s.length>0 && s.length<=64 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}{}<>]/u.test(s)
 const norm = s=>s.normalize('NFKC').replace(/\s/gu,'').toLowerCase()
 function check(ok,msg){if(!ok)throw new Error(msg)}
+// Only a source that resolves to one mapped field can identify a display preference.
+export function uniqueMappedSources(sources) {
+  const counts = new Map()
+  for (const source of sources) if (source) counts.set(source, (counts.get(source) || 0) + 1)
+  return [...counts.keys()].filter(source => counts.get(source) === 1)
+}
+
 export function semanticPlan(names, suggestions, catalog){
   check(Array.isArray(names) && names.length>0 && names.length<=20 && names.every(labelOK) && new Set(names.map(norm)).size===names.length,'关键词缺失、重复或格式无效')
   check(Array.isArray(suggestions) && suggestions.length===names.length,'每个已选关键词须配置一个映射')
