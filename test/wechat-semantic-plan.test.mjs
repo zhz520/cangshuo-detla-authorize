@@ -27,9 +27,9 @@ test('five fixed fields and unrelated schemes stay unchanged until a confirmed v
  assert.throws(()=>m.saveWechatTemplateScheme({...common,fields:legacy},'qa',old.id))
  assert.equal(m.wechatTemplateScheme(old.id).version,converted.version)
 })
-test('semantic one-to-one selection and 78-source whitelist; stale or ambiguous writes fail closed',t=>{
+test('semantic one-to-one selection and source whitelist; stale or ambiguous writes fail closed',t=>{
  const m=fixture(t),plan=conversionPlan(legacy,preview,catalog),body={...common,...plan,mappingMode:'SEMANTIC',fields:{}}
- assert.equal(catalog.length,78)
+ assert.equal(catalog.length,80)
  for(const extra of [{fieldSuggestions:[]},{fields:legacy},{fieldSuggestions:[{...plan.fieldSuggestions[0],source:'unknown'},...plan.fieldSuggestions.slice(1)]},{keywordNames:['a','Ａ']},{fieldSuggestions:plan.fieldSuggestions.map(x=>({...x,extra:1}))}])
    assert.throws(()=>m.saveWechatTemplateScheme({...body,...extra},'qa'))
  const row=m.saveWechatTemplateScheme(body,'qa')

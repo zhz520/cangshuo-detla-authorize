@@ -4,7 +4,7 @@ import sourceCatalog from './wechat-notification-sources.json' with { type: 'jso
 import { fail } from './store.mjs'
 
 const roles = ['ADMIN', 'CS', 'PLAYER', 'USER']
-const scenarios = ['new_order', 'order_status', 'refund_status', 'complaint_status', 'staff_review']
+const scenarios = ['new_order', 'order_status', 'refund_status', 'complaint_status', 'staff_review', 'staff_approved']
 const scope = scheme => `${scheme.role}:${scheme.scenario}`
 
 export class WechatInstanceTemplates {
@@ -76,6 +76,13 @@ export class WechatInstanceTemplates {
     let suggestions
     try { suggestions = semanticPlan(keywordNames, fieldSuggestions, sourceCatalog) }
     catch (error) { fail(error.message) }
+    const approvalSources = suggestions.map(item => item.source).filter(source => ['approvalOperator','approvalTime'].includes(source))
+    if (scenario === 'staff_approved') {
+      if (role === 'USER' || suggestions.length !== 2 ||
+          !suggestions.some(item => item.label === '审批人' && item.source === 'approvalOperator' && item.type === 'thing') ||
+          !suggestions.some(item => item.label === '审批时间' && item.source === 'approvalTime' && item.type === 'time'))
+        fail('审批通过只供管理员、客服或打手，须按实际模板映射审批人和审批时间')
+    } else if (approvalSources.length || templateIdShort === '52838') fail('审批通过模板不能用于其他事件')
     if (priorityDisplaySource !== '' && !uniqueMappedSources(suggestions.map(item => item.source)).includes(priorityDisplaySource)) fail('优先展示字段必须在本方案中只映射一次')
     return { role, scenario, name: name.trim(), templateHint: templateHint.trim(), templateIdShort,
       keywordNames, fieldSuggestions: suggestions, priorityDisplaySource }

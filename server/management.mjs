@@ -266,6 +266,8 @@ export class Management {
       if(semantic){try{suggestions=semanticPlan(keywordNames,body.fieldSuggestions,sourceCatalog)}catch(e){fail(e.message)}}
       const priority = body.priorityDisplaySource === undefined ? current?.priority_display_source ?? '' : body.priorityDisplaySource
       const sources = semantic ? suggestions.map(field => field.source) : Object.values(fields)
+      if (templateIdShort === '52838' || sources.some(source => ['approvalOperator','approvalTime'].includes(source)))
+        fail('人员录入审批通过模板须按实例配置独立场景')
       if (priority !== '' && !uniqueMappedSources(sources).includes(priority)) fail('优先展示字段必须是本方案中只映射一次的系统数据源')
       const nextId = id || randomUUID(), version = current ? current.version + 1 : 1
       this.db.prepare(`INSERT INTO wechat_template_schemes(id,product_id,role,scenario,name,template_hint,template_id_short,keyword_names,field_suggestions,priority_display_source,fields,url,miniprogram,version,status,created_at,updated_at)

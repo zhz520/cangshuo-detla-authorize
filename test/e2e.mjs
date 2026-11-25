@@ -105,7 +105,7 @@ try{
    if(item.name==='PC-Chrome'){
      const picker=newScheme.getByRole('combobox',{name:'系统数据源 1'})
      await picker.click()
-     await expect(page.getByRole('option')).toHaveCount(78)
+     await expect(page.getByRole('option')).toHaveCount(80)
      await picker.fill('withdrawAmount')
      await expect(page.getByRole('option')).toHaveCount(1)
      await page.getByRole('option',{name:/提现金额.*withdrawAmount/}).click()

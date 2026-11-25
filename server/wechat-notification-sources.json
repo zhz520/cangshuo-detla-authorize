@@ -3,6 +3,8 @@
   {"group": "通知与事件", "source": "status", "label": "事件状态"},
   {"group": "通知与事件", "source": "time", "label": "通知时间"},
   {"group": "通知与事件", "source": "eventType", "label": "事件编码"},
+  {"group": "通知与事件", "source": "approvalOperator", "label": "审批人"},
+  {"group": "通知与事件", "source": "approvalTime", "label": "审批时间"},
   {"group": "客户信息", "source": "customerId", "label": "客户 ID"},
   {"group": "客户信息", "source": "customerName", "label": "客户昵称"},
   {"group": "客户信息", "source": "customerPhone", "label": "客户联系电话"},

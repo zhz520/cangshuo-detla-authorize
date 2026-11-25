@@ -51,6 +51,25 @@ test('instance template overrides are signed only for the selected instance and 
   assert.deepEqual(read(instance),before)
  }finally{close()}
 })
+test('approval through 52838 is enrolled only in instance-scoped staff approval, never in generic review',()=>{
+ const {store,instance,close}=setup()
+ try{
+  const m=store.management, scoped=m.wechatInstanceTemplates
+  const item={role:'ADMIN',scenario:'staff_approved',name:'人员录入审批通过提醒',templateHint:'人员录入审批通过提醒',templateIdShort:'52838',
+    keywordNames:['审批人','审批时间'],fieldSuggestions:[
+      {label:'审批人',type:'thing',source:'approvalOperator'},{label:'审批时间',type:'time',source:'approvalTime'}]}
+  const write=(...schemes)=>scoped.replace(instance,{expectedRevision:0,confirmDomain:'a.example.com',schemes},'owner')
+  assert.throws(()=>write({...item,scenario:'staff_review'}),/不能用于其他事件/)
+  assert.throws(()=>write({...item,role:'USER'}),/管理员、客服或打手/)
+  assert.throws(()=>write({...item,fieldSuggestions:[item.fieldSuggestions[0],{label:'审批时间',type:'time',source:'time'}]}),/审批/)
+  assert.throws(()=>m.createWechatTemplateScheme({...item,scenario:'staff_review',mappingMode:'SEMANTIC',status:'ACTIVE'},'owner'),/按实例/)
+  const result=write(item,{...item,role:'CS'},{...item,role:'PLAYER'})
+  const signed=m.clientWechatTemplates('detla',instance).schemes.filter(s=>s.scenario==='staff_approved')
+  assert.deepEqual(signed.map(s=>s.role),['ADMIN','CS','PLAYER'])
+  assert.equal(result.revision,1)
+  assert.equal(m.clientWechatTemplates('detla').schemes.filter(s=>s.scenario==='staff_approved').length,0)
+ }finally{close()}
+})
 test('projects isolate products, repositories and customer instances',()=>{
  const f=setup(),{store}=f;try{
   store.management.saveProduct(null,{id:'shop',name:'商城',kind:'MINIAPP',repository:'owner/shop'},'owner')
