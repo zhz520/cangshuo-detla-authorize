@@ -8,6 +8,7 @@ import { fail, identifier, integer, text, timestamp, compareVersions } from './s
 import { ensureIdentityPackagePaymentOpenid } from './migrations/identity-package-payment-openid.mjs'
 import { ensureWechatTemplateLibrary } from './migrations/wechat-template-library.mjs'
 import { defaultWechatTemplateRows } from './wechat-template-defaults.mjs'
+import { WechatInstanceTemplates } from './wechat-instance-templates.mjs'
 
 export const DEFAULT_PRODUCT = 'detla'
 export const stamp = () => new Date().toISOString()
@@ -142,6 +143,8 @@ export class Management {
     }
     this.db.prepare("UPDATE identity_provider_settings SET tencent_secret_id=secret_id,tencent_secret_key_cipher=secret_key_cipher,tencent_region=region WHERE provider='TENCENT_FACEID' AND tencent_secret_id='' AND secret_id<>''").run()
     ensureWechatTemplateLibrary(this.db)
+    this.wechatInstanceTemplates = new WechatInstanceTemplates(this.db)
+    this.wechatInstanceTemplates.ensureSchema()
     ensureIdentityPackagePaymentOpenid(this.db)
     store.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO products(id,name,kind,repository,created_at) VALUES (?,?,?,?,?)').run(DEFAULT_PRODUCT,'电竞业务系统','WEB','zhz520/cangshuo-detla',stamp())
@@ -208,14 +211,15 @@ export class Management {
     const row=this.db.prepare('SELECT * FROM wechat_template_schemes WHERE id=?').get(id)
     return row ? schemeRow(row) : null
   }
-  clientWechatTemplates(productId) {
-    return {version:1,schemes:this.wechatTemplateSchemes(productId).filter(row=>row.status==='ACTIVE').map(row=>({
+  clientWechatTemplates(productId, instanceId) {
+    const schemes = this.wechatTemplateSchemes(productId).filter(row=>row.status==='ACTIVE').map(row=>({
       id:row.id,role:row.role,scenario:row.scenario,name:row.name,templateHint:row.template_hint,fields:row.fields,
       templateIdShort:row.templateIdShort,keywordNames:row.keywordNames,priorityDisplaySource:row.priorityDisplaySource,
       url:row.url,miniprogram:row.miniprogram,version:row.version,source:row.source,
       ...(row.mappingMode==='SEMANTIC'?{mappingMode:'SEMANTIC',fieldSuggestions:row.fieldSuggestions}:{}),
       ...(row.source==='DEFAULT'?{example:row.example,fieldSuggestions:row.fieldSuggestions}:{})
-    }))}
+    }))
+    return {version:1,schemes:this.wechatInstanceTemplates.apply(instanceId,productId,schemes)}
   }
   createWechatTemplateScheme(body, actor) {
     if(identifier(body.productId || DEFAULT_PRODUCT,'软件编号')===DEFAULT_PRODUCT && body.mappingMode!=='SEMANTIC')
@@ -395,7 +399,7 @@ export class Management {
     const featureExpiresAt = Object.fromEntries(grants.map(row=>[row.module_id,row.valid_until]))
     const license=this.reconcileLicense(instanceId)
     const licenseId=license?JSON.parse(Buffer.from(license.payload,'base64url')).licenseId:null
-    const project = this.signed('cangshuo-project-v1',{customerId:instance.customer_id,projectId:instance.project_id,productId:instance.product_id,instanceId,licenseId,issuedAt:stamp(),maintenanceUntil:instance.until_at,status:instance.status,pausePolicy:instance.pause_policy,allowedDomains:JSON.parse(instance.domains),payment,featureEnabled,featureStartsAt,featureExpiresAt,wechatTemplates:this.clientWechatTemplates(instance.product_id)})
+    const project = this.signed('cangshuo-project-v1',{customerId:instance.customer_id,projectId:instance.project_id,productId:instance.product_id,instanceId,licenseId,issuedAt:stamp(),maintenanceUntil:instance.until_at,status:instance.status,pausePolicy:instance.pause_policy,allowedDomains:JSON.parse(instance.domains),payment,featureEnabled,featureStartsAt,featureExpiresAt,wechatTemplates:this.clientWechatTemplates(instance.product_id,instanceId)})
     return {project,license,updates:this.clientUpdates(instance.product_id,version)}
   }
   identity(instanceId,actor) {

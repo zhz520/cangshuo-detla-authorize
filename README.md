@@ -126,6 +126,12 @@ Docker Compose 默认仅监听本机 17441，不增加客户服务端口。反�
 
 POST /api/client/update-plan 提交 {license, version, componentVersions?, selection}，selection 使用 version:itemId。返回 cangshuo-update-v1 签名计划，不包含服务器命令、私钥或部署密码。
 
+### 单实例公众号模板方案
+
+共享方案仍在「公众号模板」维护。单实例例外由运营人员通过受认证的 `GET/PUT /api/wechat-template-instances/<实例 UUID>`（写入需 CSRF）管理，或在授权中心容器内使用 `node scripts/wechat-instance-templates.mjs get|replace <实例 UUID>`。`replace` 从标准输入读取 JSON：`expectedRevision`、`confirmDomain`、`schemes`（当前实例的完整覆盖列表）。先备份并确认实际公众号目录，使用短编号、模板标题、有序关键词及语义映射，不填跨公众号模板 ID。
+
+覆盖只随目标实例的签名上报响应下发，不改共享方案。GET 的版本用于并发保护；移除某项覆盖会回落到共享方案。校验其他实例的有效签发摘要未变，再对目标实例检查真实公众号目录、实际变量映射和同步状态。映射就绪不代表已经试发消息。
+
 ## 验证
 
 npm test 验证授权、订单快照、CSRF、登录限流、项目隔离、续期同步、系统支付与项目默认接入、项目定金尾款、GitHub 正式版本、SMTP 重试和更新依赖。npm run build 构建运营界面。

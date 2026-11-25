@@ -312,6 +312,9 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         if (route === '/api/wechat-open-platform' && method === 'PUT') return json(wechat.save(body,session.username))
         if (route === '/api/wechat-template-schemes' && method === 'GET') return json(store.management.wechatTemplateSchemes(url.searchParams.get('productId') || null))
         if (route === '/api/wechat-template-schemes' && method === 'POST') return json(store.management.createWechatTemplateScheme(body, session.username), 201)
+        const instanceTemplates = route.match(/^\/api\/wechat-template-instances\/([0-9a-f-]{36})$/)
+        if (instanceTemplates && method === 'GET') return json(store.management.wechatInstanceTemplates.get(instanceTemplates[1]))
+        if (instanceTemplates && method === 'PUT') return json(store.management.wechatInstanceTemplates.replace(instanceTemplates[1], body, session.username))
         let wechatSchemeMatch
         if ((wechatSchemeMatch = route.match(/^\/api\/wechat-template-schemes\/([0-9a-f-]{36})\/convert$/)) && method === 'POST') return json(store.management.convertWechatTemplateScheme(wechatSchemeMatch[1], body, session.username))
         if ((wechatSchemeMatch = route.match(/^\/api\/wechat-template-schemes\/([0-9a-f-]{36})$/)) && method === 'PUT') return json(store.management.saveWechatTemplateScheme(body, session.username, wechatSchemeMatch[1]))

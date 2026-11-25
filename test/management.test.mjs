@@ -14,6 +14,43 @@ function setup(){
  const instance=randomUUID();store.createInstance({id:instance,customerId:'a',projectId:project,name:'实例A',domains:['a.example.com']},'owner')
  return {store,project,instance,close:()=>store.close()}
 }
+test('instance template overrides are signed only for the selected instance and never change the product defaults',()=>{
+ const {store,project,instance,close}=setup()
+ try{
+  const m=store.management, scoped=m.wechatInstanceTemplates, sibling=randomUUID(), other=randomUUID()
+  store.createInstance({id:sibling,customerId:'a',projectId:project,name:'同项目实例',domains:['sibling.example.com']},'owner')
+  const second=m.saveProject(null,{customerId:'b',productId:'detla',name:'项目B',maintenanceUntil:'2028-12-01T00:00:00Z'},'owner').id
+  store.createInstance({id:other,customerId:'b',projectId:second,name:'其他客户',domains:['other.example.com']},'owner')
+  const identities=new Map([instance,sibling,other].map(id=>[id,m.identity(id,'owner')]))
+  const read=id=>{
+   const envelope=store.reportVersion(identities.get(id),'1.23.11').project
+   assert(verify(null,Buffer.from(envelope.format+'.'+envelope.payload),store.publicKey,Buffer.from(envelope.signature,'base64url')))
+   return JSON.parse(Buffer.from(envelope.payload,'base64url')).wechatTemplates
+  }
+  const before=read(instance), global=m.wechatTemplateSchemes('detla')
+  const item={role:'ADMIN',scenario:'new_order',name:'实例新订单',templateHint:'订单通知',templateIdShort:'12345',
+    keywordNames:['商品名称'],fieldSuggestions:[{label:'商品名称',type:'thing',source:'productName'}]}
+  const payload={expectedRevision:0,confirmDomain:'a.example.com',schemes:[item]}
+  assert.throws(()=>scoped.replace(sibling,payload,'owner'),/域名或状态不匹配/)
+  assert.throws(()=>scoped.replace(instance,{...payload,schemes:[item,item]},'owner'),/重复/)
+  assert.throws(()=>scoped.replace(instance,{...payload,schemes:[{...item,templateIdShort:''}]},'owner'),/短编号/)
+  assert.equal(scoped.get(instance).revision,0)
+  const saved=scoped.replace(instance,payload,'owner')
+  const select=claim=>claim.schemes.find(s=>s.role===item.role&&s.scenario===item.scenario)
+  assert.equal(saved.revision,1)
+  assert.equal(select(read(instance)).templateIdShort,'12345')
+  assert.deepEqual(read(sibling),before)
+  assert.deepEqual(read(other),before)
+  assert.deepEqual(m.wechatTemplateSchemes('detla'),global)
+  assert.throws(()=>scoped.replace(instance,payload,'owner'),/版本已变化/)
+  assert.deepEqual(scoped.replace(instance,{...payload,expectedRevision:1},'owner'),saved)
+  const edited=scoped.replace(instance,{...payload,expectedRevision:1,schemes:[{...item,name:'修订'}]},'owner')
+  assert.equal(edited.schemes[0].id,saved.schemes[0].id)
+  assert.equal(edited.schemes[0].version,2)
+  scoped.replace(instance,{...payload,expectedRevision:2,schemes:[]},'owner')
+  assert.deepEqual(read(instance),before)
+ }finally{close()}
+})
 test('projects isolate products, repositories and customer instances',()=>{
  const f=setup(),{store}=f;try{
   store.management.saveProduct(null,{id:'shop',name:'商城',kind:'MINIAPP',repository:'owner/shop'},'owner')
