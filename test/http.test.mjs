@@ -31,10 +31,29 @@ test('operations HTTP routes support a complete isolated customer/project/licens
   assert(!schemes.some(row=>row.id===defaultScheme.id))
   await call('/api/wechat-template-schemes/'+scheme.id,'PUT',{...spec,expectedVersion:0},409)
   await call('/api/wechat-template-schemes/'+scheme.id,'PUT',{...spec,expectedVersion:1})
-  await call('/api/wechat-template-schemes/'+scheme.id,'DELETE')
+  await call('/api/wechat-template-schemes/'+scheme.id+'/status','PATCH',{status:'DISABLED',expectedVersion:1},409)
+  const disabledScheme=(await call('/api/wechat-template-schemes/'+scheme.id+'/status','PATCH',{status:'DISABLED',expectedVersion:2})).result
+  assert.equal(disabledScheme.status,'DISABLED');assert.equal(disabledScheme.version,3)
+  await call('/api/wechat-template-schemes/batch','POST',{action:'PUBLISH',items:[{id:scheme.id,expectedVersion:3}]})
+  await call('/api/wechat-template-schemes/batch','POST',{action:'DELETE',items:[{id:scheme.id}]})
+  assert.deepEqual(selectNewOrder((await call('/api/wechat-template-schemes')).result),defaultScheme)
+  const imported=(await call('/api/wechat-template-schemes/import','POST',{mode:'CREATE_ONLY',schemes:[{...spec,status:'DRAFT'}]},201)).result
+  assert.equal(imported.created,1)
+  await call('/api/wechat-template-schemes/import','POST',{mode:'CREATE_ONLY',schemes:[spec]},409)
+  const upserted=(await call('/api/wechat-template-schemes/import','POST',{mode:'UPSERT',schemes:[{...spec,name:'HTTP 导入更新',status:'ACTIVE'}]},201)).result
+  assert.equal(upserted.updated,1)
+  await call('/api/wechat-template-schemes/'+upserted.schemes[0].id,'DELETE')
   assert.deepEqual(selectNewOrder((await call('/api/wechat-template-schemes')).result),defaultScheme)
   await call('/api/customers','POST',{id:'http-customer',name:'接口测试'},201)
   await call('/api/customers/http-customer','PUT',{name:'更新名称',note:'隔离测试',status:'ACTIVE'})
+  const detlaProject=(await call('/api/projects','POST',{customerId:'http-customer',productId:'detla',name:'HTTP 电竞项目',maintenanceUntil:'2030-12-01T00:00:00Z'},201)).result.id
+  const detlaInstance=randomUUID()
+  await call('/api/instances','POST',{id:detlaInstance,customerId:'http-customer',projectId:detlaProject,name:'HTTP 电竞实例',domains:['detla-http.example.com']},201)
+  const instanceList=(await call('/api/wechat-template-instances')).result
+  assert.equal(instanceList.length,1);assert.equal(instanceList[0].instanceId,detlaInstance)
+  await call('/api/wechat-template-instances/'+detlaInstance,'PUT',{expectedRevision:0,confirmDomain:'detla-http.example.com',schemes:[{role:'ADMIN',scenario:'staff_approved',name:'HTTP 审批提醒',templateHint:'人员录入审批通过提醒',templateIdShort:'52838',keywordNames:['审批人','审批时间'],fieldSuggestions:[{label:'审批人',type:'thing',source:'approvalOperator'},{label:'审批时间',type:'time',source:'approvalTime'}]}]})
+  const effective=(await call('/api/wechat-template-instances/'+detlaInstance+'/effective')).result
+  assert.equal(effective.effective.find(row=>row.scenario==='staff_approved').effectiveOrigin,'INSTANCE')
   await call('/api/products','POST',{id:'other',name:'其他网站',kind:'WEB'},201)
   await call('/api/products/other','PUT',{name:'其他网站',kind:'WEB',repository:'owner/other'})
   const project=(await call('/api/projects','POST',{customerId:'http-customer',productId:'other',name:'独立项目',maintenanceUntil:'2030-12-01T00:00:00Z'},201)).result.id

@@ -19,6 +19,36 @@ export class WechatInstanceTemplates {
     )`)
   }
 
+  list() {
+    return this.db.prepare(`SELECT i.id, i.name AS instance_name, i.runtime_tenant_id, i.domains, i.created_at,
+      c.id AS customer_id, c.name AS customer_name, p.id AS project_id, p.name AS project_name, p.status AS project_status,
+      s.revision, s.schemes_json, s.updated_at
+      FROM instances i
+      JOIN projects p ON p.id=i.project_id
+      JOIN customers c ON c.id=i.customer_id
+      LEFT JOIN wechat_instance_template_sets s ON s.instance_id=i.id
+      WHERE p.product_id='detla'
+      ORDER BY CASE WHEN s.revision IS NOT NULL AND s.schemes_json <> '[]' THEN 0 ELSE 1 END,
+        COALESCE(s.updated_at, i.created_at) DESC`).all().map(row => {
+      const schemes = row.schemes_json ? JSON.parse(row.schemes_json) : []
+      return {
+        instanceId: row.id,
+        instanceName: row.instance_name,
+        customerId: row.customer_id,
+        customerName: row.customer_name,
+        projectId: row.project_id,
+        projectName: row.project_name,
+        runtimeTenantId: row.runtime_tenant_id || '',
+        domains: JSON.parse(row.domains || '[]'),
+        active: row.project_status === 'ACTIVE',
+        revision: row.revision ?? 0,
+        schemes,
+        schemeCount: schemes.length,
+        updatedAt: row.updated_at ?? null
+      }
+    })
+  }
+
   get(instanceId) {
     const target = this.db.prepare('SELECT i.domains,p.status FROM instances i JOIN projects p ON p.id=i.project_id WHERE i.id=? AND p.product_id=?').get(instanceId, 'detla')
     if (!target) fail('电竞实例不存在', 404)

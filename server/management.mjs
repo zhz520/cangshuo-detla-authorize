@@ -232,7 +232,7 @@ export class Management {
     const role = String(body.role || '').trim().toUpperCase()
     if (!['USER','PLAYER','ADMIN','CS'].includes(role)) fail('通知角色不正确')
     const scenario = String(body.scenario || '').trim().toLowerCase()
-    if (!['new_order','order_status','refund_status','complaint_status','staff_review'].includes(scenario)) fail('通知场景不正确')
+    if (!['new_order','order_status','refund_status','complaint_status','staff_review','staff_approved'].includes(scenario)) fail('通知场景不正确')
     const name = text(body.name, '模板方案名称', 80)
     const templateHint = String(body.templateHint || '').trim()
     if (templateHint.length > 160) fail('微信模板标题提示最多 160 字符')
@@ -266,8 +266,15 @@ export class Management {
       if(semantic){try{suggestions=semanticPlan(keywordNames,body.fieldSuggestions,sourceCatalog)}catch(e){fail(e.message)}}
       const priority = body.priorityDisplaySource === undefined ? current?.priority_display_source ?? '' : body.priorityDisplaySource
       const sources = semantic ? suggestions.map(field => field.source) : Object.values(fields)
-      if (templateIdShort === '52838' || sources.some(source => ['approvalOperator','approvalTime'].includes(source)))
-        fail('人员录入审批通过模板须按实例配置独立场景')
+      const approvalSources = sources.filter(source => ['approvalOperator','approvalTime'].includes(source))
+      if (scenario === 'staff_approved') {
+        if (productId !== DEFAULT_PRODUCT || !semantic || role === 'USER' || suggestions.length !== 2 ||
+            !suggestions.some(item => item.label === '审批人' && item.source === 'approvalOperator' && item.type === 'thing') ||
+            !suggestions.some(item => item.label === '审批时间' && item.source === 'approvalTime' && item.type === 'time'))
+          fail('入驻审批通过方案仅支持管理员、客服或打手，且须按实际模板映射审批人和审批时间')
+      } else if (templateIdShort === '52838' || approvalSources.length) {
+        fail('审批通过模板 52838 不能用于其他事件，请改选「入驻审批通过」场景')
+      }
       if (priority !== '' && !uniqueMappedSources(sources).includes(priority)) fail('优先展示字段必须是本方案中只映射一次的系统数据源')
       const nextId = id || randomUUID(), version = current ? current.version + 1 : 1
       this.db.prepare(`INSERT INTO wechat_template_schemes(id,product_id,role,scenario,name,template_hint,template_id_short,keyword_names,field_suggestions,priority_display_source,fields,url,miniprogram,version,status,created_at,updated_at)
@@ -299,6 +306,152 @@ export class Management {
       this.store.audit(actor,'DELETE_WECHAT_TEMPLATE_SCHEME',id,{productId:row.product_id,role:row.role,scenario:row.scenario})
       return {id}
     })
+  }
+  _ensureActivatableWechatScheme(row) {
+    if (row.field_suggestions != null) {
+      let keywordNames = [], suggestions = []
+      try {
+        keywordNames = JSON.parse(row.keyword_names || '[]')
+        suggestions = JSON.parse(row.field_suggestions)
+      } catch { fail('至少配置一个有效字段映射后才能发布') }
+      if (!Array.isArray(suggestions) || !suggestions.length) fail('至少配置一个有效字段映射后才能发布')
+      try { semanticPlan(keywordNames, suggestions, sourceCatalog) } catch { fail('至少配置一个有效字段映射后才能发布') }
+      return
+    }
+    let fields = {}
+    try { fields = JSON.parse(row.fields || '{}') } catch { fields = {} }
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields) || !Object.keys(fields).length)
+      fail('至少配置一个字段映射后才能发布')
+  }
+  setWechatTemplateSchemeStatus(id, body, actor) {
+    const status = String(body?.status || '').trim().toUpperCase()
+    if (!['DRAFT', 'ACTIVE', 'DISABLED'].includes(status)) fail('模板方案状态不正确')
+    const expectedVersion = body?.expectedVersion
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) fail('请提供有效的当前方案版本号')
+    return this.store.transaction(() => {
+      const current = this.db.prepare('SELECT * FROM wechat_template_schemes WHERE id=?').get(id)
+      if (!current) fail('模板方案不存在', 404)
+      if (current.version !== expectedVersion) fail('版本已变化，请重新加载', 409)
+      if (status === 'ACTIVE') this._ensureActivatableWechatScheme(current)
+      if (current.status === status) return this.wechatTemplateScheme(id)
+      const nowStamp = stamp()
+      const result = this.db.prepare('UPDATE wechat_template_schemes SET status=?,version=version+1,updated_at=? WHERE id=? AND version=?')
+        .run(status, nowStamp, id, expectedVersion)
+      if (result.changes !== 1) fail('版本已变化，请重新加载', 409)
+      this.store.audit(actor, 'UPDATE_WECHAT_TEMPLATE_SCHEME_STATUS', id, {
+        productId: current.product_id, role: current.role, scenario: current.scenario,
+        fromStatus: current.status, toStatus: status, version: current.version + 1
+      })
+      return this.wechatTemplateScheme(id)
+    })
+  }
+  batchWechatTemplateSchemes(body, actor) {
+    const action = String(body?.action || '').trim().toUpperCase()
+    if (!['PUBLISH', 'DRAFT', 'DISABLE', 'DELETE'].includes(action)) fail('不支持的批量操作类型')
+    const items = body?.items
+    if (!Array.isArray(items) || !items.length || items.length > 50) fail('请选择 1 至 50 项自定义方案后再操作')
+    const normalized = [], seenIds = new Set()
+    for (const raw of items) {
+      const item = typeof raw === 'string' ? { id: raw } : raw
+      const id = String(item?.id || '').trim()
+      if (id.startsWith('default:')) fail('系统默认方案不能直接批量操作，请先复制或自定义')
+      if (!/^[0-9a-f-]{36}$/i.test(id)) fail('包含无效的模板方案编号')
+      if (seenIds.has(id)) fail('批量请求包含重复方案')
+      if (item?.expectedVersion !== undefined && (!Number.isSafeInteger(item.expectedVersion) || item.expectedVersion < 1))
+        fail('版本号格式不正确')
+      seenIds.add(id)
+      normalized.push({ id, expectedVersion: item?.expectedVersion })
+    }
+    const targetStatus = { PUBLISH: 'ACTIVE', DRAFT: 'DRAFT', DISABLE: 'DISABLED' }[action]
+    return this.store.transaction(() => {
+      const updated = []
+      const nowStamp = stamp()
+      for (const item of normalized) {
+        const current = this.db.prepare('SELECT * FROM wechat_template_schemes WHERE id=?').get(item.id)
+        if (!current) fail('模板方案不存在', 404)
+        if (item.expectedVersion !== undefined && current.version !== item.expectedVersion)
+          fail('版本已变化，请重新加载', 409)
+        if (action === 'DELETE') {
+          this.db.prepare('DELETE FROM wechat_template_schemes WHERE id=?').run(item.id)
+          continue
+        }
+        if (targetStatus === 'ACTIVE') this._ensureActivatableWechatScheme(current)
+        if (current.status !== targetStatus) {
+          const result = this.db.prepare('UPDATE wechat_template_schemes SET status=?,version=version+1,updated_at=? WHERE id=? AND version=?')
+            .run(targetStatus, nowStamp, item.id, current.version)
+          if (result.changes !== 1) fail('版本已变化，请重新加载', 409)
+        }
+        updated.push(this.wechatTemplateScheme(item.id))
+      }
+      const ids = normalized.map(item => item.id)
+      this.store.audit(actor, 'BATCH_WECHAT_TEMPLATE_SCHEMES', action, { action, count: ids.length, ids })
+      return { action, affected: ids.length, ids, updated }
+    })
+  }
+  importWechatTemplateSchemes(body, actor) {
+    const mode = String(body?.mode || 'CREATE_ONLY').trim().toUpperCase()
+    if (!['CREATE_ONLY', 'UPSERT'].includes(mode)) fail('导入模式仅支持 CREATE_ONLY 或 UPSERT')
+    const schemes = body?.schemes
+    if (!Array.isArray(schemes) || !schemes.length || schemes.length > 30) fail('每次请导入 1 至 30 条模板方案')
+    const seenScopes = new Set()
+    const normalized = schemes.map(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) fail('导入列表格式不正确')
+      const productId = identifier(item.productId ?? item.product_id ?? DEFAULT_PRODUCT, '软件编号')
+      const role = String(item.role || '').trim().toUpperCase()
+      const scenario = String(item.scenario || '').trim().toLowerCase()
+      const scopeKey = `${productId}:${role}:${scenario}`
+      if (seenScopes.has(scopeKey)) fail('导入列表中存在重复的软件、角色和场景配置')
+      seenScopes.add(scopeKey)
+      const payload = {
+        productId,
+        role,
+        scenario,
+        name: item.name,
+        templateHint: item.templateHint ?? item.template_hint ?? '',
+        templateIdShort: item.templateIdShort ?? item.template_id_short ?? '',
+        keywordNames: item.keywordNames ?? [],
+        fields: item.fields ?? {},
+        priorityDisplaySource: item.priorityDisplaySource ?? '',
+        url: item.url ?? '',
+        miniprogram: item.miniprogram ?? {},
+        status: item.status ?? 'DRAFT'
+      }
+      if (item.mappingMode !== undefined) payload.mappingMode = item.mappingMode
+      if (item.fieldSuggestions !== undefined) payload.fieldSuggestions = item.fieldSuggestions
+      return payload
+    })
+    return this.store.transaction(() => {
+      let created = 0, updated = 0
+      const results = []
+      for (const payload of normalized) {
+        const existing = this.db.prepare('SELECT * FROM wechat_template_schemes WHERE product_id=? AND role=? AND scenario=?')
+          .get(payload.productId, payload.role, payload.scenario)
+        if (existing) {
+          if (mode === 'CREATE_ONLY') fail('导入失败：已存在相同软件、角色和场景的自定义方案，请改用覆盖更新或移除冲突项', 409)
+          results.push(this.saveWechatTemplateScheme({ ...payload, expectedVersion: existing.version }, actor, existing.id))
+          updated++
+        } else {
+          results.push(this.createWechatTemplateScheme(payload, actor))
+          created++
+        }
+      }
+      this.store.audit(actor, 'IMPORT_WECHAT_TEMPLATE_SCHEMES', mode, { mode, created, updated, total: results.length })
+      return { mode, created, updated, total: results.length, schemes: results }
+    })
+  }
+  instanceEffectiveWechatTemplates(instanceId) {
+    const meta = this.wechatInstanceTemplates.get(instanceId)
+    const effective = this.clientWechatTemplates(DEFAULT_PRODUCT, instanceId).schemes
+    const overrideScopes = new Set(meta.schemes.map(scheme => `${scheme.role}:${scheme.scenario}`))
+    return {
+      ...meta,
+      effective: effective.map(scheme => ({
+        ...scheme,
+        effectiveOrigin: overrideScopes.has(`${scheme.role}:${scheme.scenario}`)
+          ? 'INSTANCE'
+          : (scheme.source === 'DEFAULT' ? 'DEFAULT' : 'PRODUCT')
+      }))
+    }
   }
   wechatTemplateFields(value, allowEmpty, productId) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('请配置模板字段映射')

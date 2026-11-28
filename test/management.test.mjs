@@ -62,12 +62,23 @@ test('approval through 52838 is enrolled only in instance-scoped staff approval,
   assert.throws(()=>write({...item,scenario:'staff_review'}),/不能用于其他事件/)
   assert.throws(()=>write({...item,role:'USER'}),/管理员、客服或打手/)
   assert.throws(()=>write({...item,fieldSuggestions:[item.fieldSuggestions[0],{label:'审批时间',type:'time',source:'time'}]}),/审批/)
-  assert.throws(()=>m.createWechatTemplateScheme({...item,scenario:'staff_review',mappingMode:'SEMANTIC',status:'ACTIVE'},'owner'),/按实例/)
+  assert.throws(()=>m.createWechatTemplateScheme({...item,scenario:'staff_review',mappingMode:'SEMANTIC',status:'ACTIVE'},'owner'),/不能用于其他事件/)
   const result=write(item,{...item,role:'CS'},{...item,role:'PLAYER'})
   const signed=m.clientWechatTemplates('detla',instance).schemes.filter(s=>s.scenario==='staff_approved')
   assert.deepEqual(signed.map(s=>s.role),['ADMIN','CS','PLAYER'])
   assert.equal(result.revision,1)
   assert.equal(m.clientWechatTemplates('detla').schemes.filter(s=>s.scenario==='staff_approved').length,0)
+
+  // Product-level staff_approved inherits across any new/existing instance without per-instance overrides
+  assert.throws(()=>m.createWechatTemplateScheme({...item,role:'USER',mappingMode:'SEMANTIC',status:'ACTIVE'},'owner'),/管理员、客服或打手/)
+  for(const role of ['ADMIN','CS','PLAYER']){
+    m.createWechatTemplateScheme({...item,role,name:`产品级审批_${role}`,mappingMode:'SEMANTIC',status:'ACTIVE'},'owner')
+  }
+  const otherInstance=randomUUID()
+  const otherProj=m.saveProject(null,{customerId:'b',productId:'detla',name:'项目C',maintenanceUntil:'2028-12-01T00:00:00Z'},'owner').id
+  store.createInstance({id:otherInstance,customerId:'b',projectId:otherProj,name:'未覆盖实例',domains:['c.example.com']},'owner')
+  const inherited=m.clientWechatTemplates('detla',otherInstance).schemes.filter(s=>s.scenario==='staff_approved')
+  assert.deepEqual(inherited.map(s=>s.role),['ADMIN','CS','PLAYER'])
  }finally{close()}
 })
 test('projects isolate products, repositories and customer instances',()=>{
@@ -450,4 +461,178 @@ test('existing custom schemes acquire an empty priority preference on repeated m
     assert.equal(management.wechatTemplateScheme(row.id).priorityDisplaySource,'')
     assert.deepEqual(management.wechatTemplateScheme(row.id).fields,{thing1:'message'})
   } finally { f.close() }
+})
+
+test('setWechatTemplateSchemeStatus handles transitions, idempotency, version conflicts and empty fields', () => {
+  const { store, close } = setup()
+  try {
+    const m = store.management
+    const created = m.createWechatTemplateScheme({
+      productId: 'detla',
+      role: 'ADMIN',
+      scenario: 'new_order',
+      name: '状态测试方案',
+      mappingMode: 'SEMANTIC',
+      templateIdShort: 'TM100',
+      keywordNames: ['商品名称'],
+      fieldSuggestions: [{ label: '商品名称', type: 'thing', source: 'productName' }],
+      fields: {},
+      status: 'DRAFT'
+    }, 'owner')
+    assert.throws(() => m.setWechatTemplateSchemeStatus(created.id, { status: 'ACTIVE', expectedVersion: 99 }, 'owner'), /版本已变化/)
+    assert.throws(() => m.setWechatTemplateSchemeStatus(created.id, { status: 'INVALID', expectedVersion: 1 }, 'owner'), /状态不正确/)
+    const published = m.setWechatTemplateSchemeStatus(created.id, { status: 'ACTIVE', expectedVersion: 1 }, 'owner')
+    assert.equal(published.status, 'ACTIVE')
+    assert.equal(published.version, 2)
+    const idempotent = m.setWechatTemplateSchemeStatus(created.id, { status: 'ACTIVE', expectedVersion: 2 }, 'owner')
+    assert.equal(idempotent.version, 2)
+    const disabled = m.setWechatTemplateSchemeStatus(created.id, { status: 'DISABLED', expectedVersion: 2 }, 'owner')
+    assert.equal(disabled.status, 'DISABLED')
+    assert.equal(disabled.version, 3)
+
+    const fixedEmpty = m.saveWechatTemplateScheme({
+      productId: 'detla',
+      role: 'CS',
+      scenario: 'order_status',
+      name: '空固定方案',
+      fields: {},
+      status: 'DISABLED'
+    }, 'owner')
+    assert.throws(() => m.setWechatTemplateSchemeStatus(fixedEmpty.id, { status: 'ACTIVE', expectedVersion: 1 }, 'owner'), /至少配置一个字段映射/)
+  } finally { close() }
+})
+
+test('batchWechatTemplateSchemes performs atomic publish, disable, draft and delete operations', () => {
+  const { store, close } = setup()
+  try {
+    const m = store.management
+    const make = (role, scenario, name) => m.createWechatTemplateScheme({
+      productId: 'detla',
+      role,
+      scenario,
+      name,
+      mappingMode: 'SEMANTIC',
+      templateIdShort: 'TM200',
+      keywordNames: ['订单号'],
+      fieldSuggestions: [{ label: '订单号', type: 'character_string', source: 'orderNo' }],
+      fields: {},
+      status: 'DRAFT'
+    }, 'owner')
+    const first = make('ADMIN', 'new_order', '批量一')
+    const second = make('CS', 'new_order', '批量二')
+
+    assert.throws(() => m.batchWechatTemplateSchemes({
+      action: 'PUBLISH',
+      items: [{ id: first.id, expectedVersion: 1 }, { id: 'default:USER:new_order' }]
+    }, 'owner'), /系统默认方案不能直接批量操作/)
+    assert.equal(m.wechatTemplateScheme(first.id).status, 'DRAFT')
+
+    assert.throws(() => m.batchWechatTemplateSchemes({
+      action: 'PUBLISH',
+      items: [{ id: first.id, expectedVersion: 1 }, { id: second.id, expectedVersion: 99 }]
+    }, 'owner'), /版本已变化/)
+    assert.equal(m.wechatTemplateScheme(first.id).status, 'DRAFT')
+
+    const published = m.batchWechatTemplateSchemes({
+      action: 'PUBLISH',
+      items: [{ id: first.id, expectedVersion: 1 }, { id: second.id, expectedVersion: 1 }]
+    }, 'owner')
+    assert.equal(published.affected, 2)
+    assert.equal(m.wechatTemplateScheme(first.id).status, 'ACTIVE')
+    assert.equal(m.wechatTemplateScheme(second.id).status, 'ACTIVE')
+
+    m.batchWechatTemplateSchemes({ action: 'DISABLE', items: [first.id, second.id] }, 'owner')
+    assert.equal(m.wechatTemplateScheme(first.id).status, 'DISABLED')
+
+    const removed = m.batchWechatTemplateSchemes({ action: 'DELETE', items: [first.id, second.id] }, 'owner')
+    assert.equal(removed.affected, 2)
+    assert.equal(m.wechatTemplateScheme(first.id), null)
+    assert.equal(m.wechatTemplateScheme(second.id), null)
+  } finally { close() }
+})
+
+test('importWechatTemplateSchemes supports CREATE_ONLY conflict rollback, UPSERT, and blocks restricted approvals', () => {
+  const { store, close } = setup()
+  try {
+    const m = store.management
+    const baseItem = {
+      productId: 'detla',
+      role: 'USER',
+      scenario: 'new_order',
+      name: '导入新订单',
+      templateHint: '新订单提醒',
+      templateIdShort: 'TM300',
+      keywordNames: ['订单号'],
+      mappingMode: 'SEMANTIC',
+      fieldSuggestions: [{ label: '订单号', type: 'character_string', source: 'orderNo' }],
+      fields: {},
+      status: 'DRAFT'
+    }
+    assert.throws(() => m.importWechatTemplateSchemes({
+      mode: 'CREATE_ONLY',
+      schemes: [{ ...baseItem, templateIdShort: '52838' }]
+    }, 'owner'), /不能用于其他事件/)
+
+    const created = m.importWechatTemplateSchemes({
+      mode: 'CREATE_ONLY',
+      schemes: [baseItem]
+    }, 'owner')
+    assert.equal(created.created, 1)
+    assert.equal(created.updated, 0)
+
+    assert.throws(() => m.importWechatTemplateSchemes({
+      mode: 'CREATE_ONLY',
+      schemes: [baseItem, { ...baseItem, role: 'USER', scenario: 'order_status', name: '导入订单状态' }]
+    }, 'owner'), /已存在相同软件、角色和场景/)
+    assert.equal(m.wechatTemplateSchemes('detla').find(r => r.role === 'USER' && r.scenario === 'order_status').source, 'DEFAULT')
+
+    const upserted = m.importWechatTemplateSchemes({
+      mode: 'UPSERT',
+      schemes: [
+        { ...baseItem, name: '导入覆盖后新订单', status: 'ACTIVE' },
+        { ...baseItem, role: 'USER', scenario: 'order_status', name: '导入订单状态', status: 'DRAFT' }
+      ]
+    }, 'owner')
+    assert.equal(upserted.created, 1)
+    assert.equal(upserted.updated, 1)
+    assert.equal(m.wechatTemplateSchemes('detla').find(r => r.role === 'USER' && r.scenario === 'new_order').status, 'ACTIVE')
+  } finally { close() }
+})
+
+test('wechatInstanceTemplates.list and instanceEffectiveWechatTemplates annotate instance origins and isolate products', () => {
+  const { store, instance, close } = setup()
+  try {
+    const m = store.management
+    m.saveProduct(null, { id: 'otherapp', name: '其他应用', kind: 'WEB', repository: '' }, 'owner')
+    const otherProj = m.saveProject(null, { customerId: 'b', productId: 'otherapp', name: '其他项目', maintenanceUntil: '2028-12-01T00:00:00Z' }, 'owner').id
+    const otherInst = randomUUID()
+    store.createInstance({ id: otherInst, customerId: 'b', projectId: otherProj, name: '非电竞实例', domains: ['otherapp.example.com'] }, 'owner')
+
+    m.wechatInstanceTemplates.replace(instance, {
+      expectedRevision: 0,
+      confirmDomain: 'a.example.com',
+      schemes: [{
+        role: 'ADMIN',
+        scenario: 'staff_approved',
+        name: '审批通过实例专属',
+        templateHint: '人员录入审批通过提醒',
+        templateIdShort: '52838',
+        keywordNames: ['审批人', '审批时间'],
+        fieldSuggestions: [
+          { label: '审批人', type: 'thing', source: 'approvalOperator' },
+          { label: '审批时间', type: 'time', source: 'approvalTime' }
+        ]
+      }]
+    }, 'owner')
+
+    const list = m.wechatInstanceTemplates.list()
+    assert.equal(list.length, 1)
+    assert.equal(list[0].instanceId, instance)
+    assert.equal(list[0].schemeCount, 1)
+    assert.equal(list[0].revision, 1)
+
+    const eff = m.instanceEffectiveWechatTemplates(instance)
+    assert.equal(eff.effective.find(s => s.role === 'ADMIN' && s.scenario === 'staff_approved').effectiveOrigin, 'INSTANCE')
+    assert.equal(eff.effective.find(s => s.role === 'USER' && s.scenario === 'new_order').effectiveOrigin, 'DEFAULT')
+  } finally { close() }
 })
