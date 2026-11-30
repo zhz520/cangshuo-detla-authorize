@@ -4,7 +4,7 @@ COPY package*.json ./
 RUN npm ci
 COPY index.html support.html vite.config.js ./
 COPY src ./src
-COPY server/wechat-notification-sources.json server/wechat-template-defaults.mjs ./server/
+COPY server/wechat-notification-sources.json server/wechat-template-defaults.mjs server/wechat-semantic-plan.mjs ./server/
 COPY server/presentation/motion-v1.css ./server/presentation/motion-v1.css
 RUN npm run build
 
