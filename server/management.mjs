@@ -7,7 +7,7 @@ import path from 'node:path'
 import { fail, identifier, integer, text, timestamp, compareVersions } from './store.mjs'
 import { ensureIdentityPackagePaymentOpenid } from './migrations/identity-package-payment-openid.mjs'
 import { ensureWechatTemplateLibrary } from './migrations/wechat-template-library.mjs'
-import { defaultWechatTemplateRows } from './wechat-template-defaults.mjs'
+import { defaultWechatTemplateRows, wechatRoleApplies } from './wechat-template-defaults.mjs'
 import { WechatInstanceTemplates } from './wechat-instance-templates.mjs'
 
 export const DEFAULT_PRODUCT = 'detla'
@@ -219,7 +219,8 @@ export class Management {
       ...(row.mappingMode==='SEMANTIC'?{mappingMode:'SEMANTIC',fieldSuggestions:row.fieldSuggestions}:{}),
       ...(row.source==='DEFAULT'?{example:row.example,fieldSuggestions:row.fieldSuggestions}:{})
     }))
-    return {version:1,schemes:this.wechatInstanceTemplates.apply(instanceId,productId,schemes)}
+    return {version:1,schemes:this.wechatInstanceTemplates.apply(instanceId,productId,schemes)
+      .filter(row => wechatRoleApplies(productId, row.role, row.scenario))}
   }
   createWechatTemplateScheme(body, actor) {
     if(identifier(body.productId || DEFAULT_PRODUCT,'软件编号')===DEFAULT_PRODUCT && body.mappingMode!=='SEMANTIC')
@@ -238,6 +239,8 @@ export class Management {
     if (templateHint.length > 160) fail('微信模板标题提示最多 160 字符')
     const status = String(body.status || 'DRAFT').toUpperCase()
     if (!['DRAFT','ACTIVE','DISABLED'].includes(status)) fail('模板方案状态不正确')
+    if (productId === 'detla' && !(id && status === 'DISABLED') && !wechatRoleApplies(productId,role,scenario))
+      fail('人员审核只供管理员、客服或打手，不能为客户角色配置')
     const semantic=body.mappingMode==='SEMANTIC'
     if (body.mappingMode !== undefined && !semantic || semantic && productId !== 'detla' || !semantic && body.fieldSuggestions !== undefined) fail('不支持此映射模式')
     const url = String(body.url || '').trim()
@@ -308,6 +311,8 @@ export class Management {
     })
   }
   _ensureActivatableWechatScheme(row) {
+    if (row.product_id === 'detla' && !wechatRoleApplies(row.product_id,row.role,row.scenario))
+      fail('人员审核只供管理员、客服或打手，不能向客户角色发布')
     if (row.field_suggestions != null) {
       let keywordNames = [], suggestions = []
       try {

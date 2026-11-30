@@ -81,6 +81,38 @@ test('approval through 52838 is enrolled only in instance-scoped staff approval,
   assert.deepEqual(inherited.map(s=>s.role),['ADMIN','CS','PLAYER'])
  }finally{close()}
 })
+test('Delta review is staff-only: reject new USER schemes and omit persisted invalid overrides from signed claims',()=>{
+ const {store,instance,close}=setup()
+ try {
+  const m=store.management, scoped=m.wechatInstanceTemplates
+  const scheme={role:'USER',scenario:'staff_review',name:'审核进度',templateHint:'审核进度',
+    templateIdShort:'TEST_REVIEW',keywordNames:['审核状态'],fieldSuggestions:[{label:'审核状态',type:'thing',source:'status'}]}
+  const put=schemes=>scoped.replace(instance,{expectedRevision:0,confirmDomain:'a.example.com',schemes},'owner')
+  assert.throws(()=>put([scheme]),/管理员、客服或打手/)
+  assert.throws(()=>m.createWechatTemplateScheme({...scheme,mappingMode:'SEMANTIC',status:'ACTIVE'},'owner'),/管理员、客服或打手/)
+  const saved=put([{...scheme,role:'ADMIN'}])
+  // Simulate an earlier center accepting an invalid customer override. Keep the row available for operator cleanup.
+  store.db.prepare('UPDATE wechat_instance_template_sets SET schemes_json=? WHERE instance_id=?')
+    .run(JSON.stringify([...saved.schemes,{...saved.schemes[0],role:'USER',id:randomUUID()}]),instance)
+  const envelope=store.reportVersion(m.identity(instance,'owner'),'1.26.6').project
+  assert(verify(null,Buffer.from(envelope.format+'.'+envelope.payload),store.publicKey,Buffer.from(envelope.signature,'base64url')))
+  const rows=JSON.parse(Buffer.from(envelope.payload,'base64url')).wechatTemplates.schemes
+  assert.deepEqual(rows.filter(x=>x.scenario==='staff_review').map(x=>x.role).sort(),['ADMIN','CS','PLAYER'])
+  assert.equal(rows.find(x=>x.role==='ADMIN'&&x.scenario==='staff_review').templateIdShort,'TEST_REVIEW')
+  assert.equal(rows.filter(x=>x.scenario==='staff_review'&&!x.templateIdShort).length,2)
+  assert(scoped.get(instance).schemes.some(x=>x.role==='USER'))
+ }finally{close()}
+})
+test('payment amount and complaint creation time remain distinct data sources in effective semantic schemes',()=>{
+ const {store,instance,close}=setup()
+ try {
+  for(const [scenario,label,type,source] of [['new_order','实付金额','amount','paidAmount'],['complaint_status','投诉时间','time','complaintCreatedAt']]){
+   const row=store.management.createWechatTemplateScheme({role:'USER',scenario,mappingMode:'SEMANTIC',status:'ACTIVE',
+    name:'测试方案',templateHint:'测试通知',templateIdShort:'TEST_ONLY',keywordNames:[label],fieldSuggestions:[{label,type,source}]},'owner')
+   assert.equal(store.management.clientWechatTemplates('detla',instance).schemes.find(s=>s.id===row.id).fieldSuggestions[0].source,source)
+  }
+ }finally{close()}
+})
 test('projects isolate products, repositories and customer instances',()=>{
  const f=setup(),{store}=f;try{
   store.management.saveProduct(null,{id:'shop',name:'商城',kind:'MINIAPP',repository:'owner/shop'},'owner')

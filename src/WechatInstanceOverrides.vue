@@ -185,12 +185,12 @@
         <div class="form-grid three">
           <el-form-item label="接收角色">
             <el-select v-model="schemeForm.role">
-              <el-option v-for="(label, value) in ROLE_LABELS" :key="value" :label="label" :value="value" :disabled="schemeForm.scenario === 'staff_approved' && value === 'USER'" />
+              <el-option v-for="(label, value) in ROLE_LABELS" :key="value" :label="label" :value="value" :disabled="!wechatRoleApplies('detla', value, schemeForm.scenario)" />
             </el-select>
           </el-form-item>
           <el-form-item label="业务场景">
             <el-select v-model="schemeForm.scenario" @change="onScenarioChange">
-              <el-option v-for="(label, value) in INSTANCE_SCENARIO_LABELS" :key="value" :label="label" :value="value" />
+              <el-option v-for="(label, value) in INSTANCE_SCENARIO_LABELS" :key="value" :label="label" :value="value" :disabled="!wechatRoleApplies('detla', schemeForm.role, value)" />
             </el-select>
           </el-form-item>
           <el-form-item label="标准模板库短编号">
@@ -330,7 +330,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import sourceCatalog from '../server/wechat-notification-sources.json'
 import { semanticPlan, types, uniqueMappedSources } from '../server/wechat-semantic-plan.mjs'
-import { defaultWechatTemplateRows } from '../server/wechat-template-defaults.mjs'
+import { defaultWechatTemplateRows, wechatRoleApplies } from '../server/wechat-template-defaults.mjs'
 import {
   ROLE_LABELS,
   INSTANCE_SCENARIO_LABELS,
@@ -509,7 +509,7 @@ async function clearAllDraft() {
 }
 
 function onScenarioChange(scenario) {
-  if (scenario === 'staff_approved' && schemeForm.role === 'USER') schemeForm.role = 'ADMIN'
+  if (!wechatRoleApplies('detla', schemeForm.role, scenario)) schemeForm.role = 'ADMIN'
 }
 
 function openSchemeDialog(row = null, index = -1) {

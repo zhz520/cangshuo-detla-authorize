@@ -29,7 +29,7 @@ test('five fixed fields and unrelated schemes stay unchanged until a confirmed v
 })
 test('semantic one-to-one selection and source whitelist; stale or ambiguous writes fail closed',t=>{
  const m=fixture(t),plan=conversionPlan(legacy,preview,catalog),body={...common,...plan,mappingMode:'SEMANTIC',fields:{}}
- assert.equal(catalog.length,80)
+ assert.equal(catalog.length,82)
  for(const extra of [{fieldSuggestions:[]},{fields:legacy},{fieldSuggestions:[{...plan.fieldSuggestions[0],source:'unknown'},...plan.fieldSuggestions.slice(1)]},{keywordNames:['a','Ａ']},{fieldSuggestions:plan.fieldSuggestions.map(x=>({...x,extra:1}))}])
    assert.throws(()=>m.saveWechatTemplateScheme({...body,...extra},'qa'))
  const row=m.saveWechatTemplateScheme(body,'qa')

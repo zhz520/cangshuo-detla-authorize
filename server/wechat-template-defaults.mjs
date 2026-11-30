@@ -70,6 +70,15 @@ const defaults = [
     '有新的打手主页资料待审核，请在有权限的审核页面查看。', [status('主页素材待审核')])
 ]
 
+const defaultPairs = new Set(defaults.map(row => row.role + ':' + row.scenario))
+
+// Staff approval is an explicit, optional scheme, never a missing default.
+export function wechatRoleApplies(productId, role, scenario) {
+  if (productId !== 'detla') return scenario !== 'staff_approved' || role !== 'USER'
+  return defaultPairs.has(role + ':' + scenario) ||
+    (scenario === 'staff_approved' && ['ADMIN', 'CS', 'PLAYER'].includes(role))
+}
+
 export function defaultWechatTemplateRows(product) {
   // Other products can implement entirely different event/variable contracts.
   if (product?.id !== 'detla') return []

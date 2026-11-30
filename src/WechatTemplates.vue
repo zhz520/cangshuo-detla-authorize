@@ -310,12 +310,12 @@
           </el-form-item>
           <el-form-item label="接收角色">
             <el-select v-model="form.role" :disabled="scopeLocked" @change="copyFrom && (form.scenario = '')">
-              <el-option v-for="(label, value) in ROLE_LABELS" :key="value" :label="label" :value="value" :disabled="form.scenario === 'staff_approved' && value === 'USER'" />
+              <el-option v-for="(label, value) in ROLE_LABELS" :key="value" :label="label" :value="value" :disabled="!!form.scenario && !wechatRoleApplies(form.productId, value, form.scenario)" />
             </el-select>
           </el-form-item>
           <el-form-item label="业务场景">
-            <el-select v-model="form.scenario" :disabled="scopeLocked" @change="form.scenario === 'staff_approved' && form.role === 'USER' && (form.role = 'ADMIN')">
-              <el-option v-for="(label, value) in SCENARIO_LABELS" :key="value" :label="label" :value="value" :disabled="(!!copyFrom && !canCopyTo(value)) || (value === 'staff_approved' && form.role === 'USER')" />
+            <el-select v-model="form.scenario" :disabled="scopeLocked" @change="!wechatRoleApplies(form.productId, form.role, form.scenario) && (form.role = 'ADMIN')">
+              <el-option v-for="(label, value) in SCENARIO_LABELS" :key="value" :label="label" :value="value" :disabled="(!!copyFrom && !canCopyTo(value)) || !wechatRoleApplies(form.productId, form.role, value)" />
             </el-select>
           </el-form-item>
         </div>
@@ -417,7 +417,7 @@ import WechatSchemeConversion from './WechatSchemeConversion.vue'
 import WechatInstanceOverrides from './WechatInstanceOverrides.vue'
 import { semanticPlan, types, uniqueMappedSources } from '../server/wechat-semantic-plan.mjs'
 import sourceCatalog from '../server/wechat-notification-sources.json'
-import { defaultWechatTemplateRows } from '../server/wechat-template-defaults.mjs'
+import { defaultWechatTemplateRows, wechatRoleApplies } from '../server/wechat-template-defaults.mjs'
 import ReadRegion from './ReadRegion.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -634,7 +634,7 @@ function open(row = null) {
 
 function canCopyTo(scenario) {
   if (!scenario || !copyFrom.value) return false
-  if (scenario === 'staff_approved' && form.role === 'USER') return false
+  if (!wechatRoleApplies(form.productId, form.role, scenario)) return false
   if (copyFrom.value.role === form.role && copyFrom.value.scenario === scenario) return false
   return !rows.value.some(r => r.product_id === form.productId && r.role === form.role && r.scenario === scenario && r.source !== 'DEFAULT')
 }

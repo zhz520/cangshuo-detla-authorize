@@ -3,4 +3,4 @@
 
 中心只按 key 与当前旧 fields 精确连接；要求完整覆盖、不重名、类型一致。预览显示关键词顺序和保留的数据源。仅在管理员勾选确认且版本未变化时更新这一条；保留状态、链接及其他方案。清单不持久化、不写审计详情。中心无法鉴定一份粘贴清单来自哪个公众号，由操作员核对来源。未转换的固定映射和系统默认保持原样。
 
-签名方案使用 mappingMode: "SEMANTIC"、fields: {}、fieldSuggestions: [{label,type,source}]、keywordNames、version；不通过 source 字段推断模式。实例以实际目录按 label + type 唯一解析，不覆盖已人工保存映射。无短编号时不允许据此新增微信模板。
+签名方案使用 mappingMode: "SEMANTIC"、fields: {}、fieldSuggestions: [{label,type,source}]、keywordNames、version；不通过 source 字段推断模式。1.26.6 实例按本号实际目录和签名方案解析：支持无歧义同义词、可兼容的文本类型和保留核心字段的子集；遇到同名但不兼容的旧模板时，可用有效的标准短编号和关键词补建并复核。手工映射不覆盖，值以发送时实际变量类型校验。无短编号时不允许据此新增微信模板。

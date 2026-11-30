@@ -1,3 +1,4 @@
+import { wechatRoleApplies } from './wechat-template-defaults.mjs'
 import { randomUUID } from 'node:crypto'
 import { semanticPlan, uniqueMappedSources } from './wechat-semantic-plan.mjs'
 import sourceCatalog from './wechat-notification-sources.json' with { type: 'json' }
@@ -100,6 +101,7 @@ export class WechatInstanceTemplates {
     const { role, scenario, name, templateHint, templateIdShort, keywordNames, fieldSuggestions,
       priorityDisplaySource = '' } = value ?? {}
     if (!roles.includes(role) || !scenarios.includes(scenario)) fail('角色或场景不正确')
+    if (!wechatRoleApplies('detla',role,scenario)) fail('人员审核只供管理员、客服或打手，不能为客户角色配置')
     if (typeof name !== 'string' || !name.trim() || name.length > 80 ||
         typeof templateHint !== 'string' || !templateHint.trim() || templateHint.length > 160 ||
         typeof templateIdShort !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(templateIdShort)) fail('请填写方案名称、真实模板标题和模板库短编号')
