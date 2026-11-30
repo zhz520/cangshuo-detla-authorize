@@ -263,6 +263,7 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   })
   const relayPath='/api/wechat/open-platform/binding-callback'
   const relayInput={appId:authorizer,returnUrl:'https://client-a.example.com/h5/wechat-binding',clientState:'aB12'.repeat(8)}
+  const singleStateInput={appId:authorizer,returnUrl:relayInput.returnUrl}
   const relayGet=params=>fetch(base+relayPath+'?'+new URLSearchParams(params),{redirect:'manual'})
   async function deniedCallback(params,reason) {
     const res=await relayGet(params)
@@ -294,13 +295,38 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
         'https://client-a.example.com/a?x=1', 'https://client-a.example.com/a#foo',
         'https://client-a.example.com/?', 'https://client-a.example.com/#', 'https://client-a.example.com/\\other.example/'])
         assert.equal((await issue({...relayInput,returnUrl})).status,400)
-      for (const clientState of [undefined,null,{},'', 'f'.repeat(31),'f'.repeat(33),'z'.repeat(32)])
+      for (const clientState of [null,false,0,{},[],['f'.repeat(32)],'', 'f'.repeat(31),'f'.repeat(33),'z'.repeat(32),'f'.repeat(32)+'\n'])
         assert.equal((await issue({...relayInput,clientState})).status,400)
+      assert.equal((await issue({...singleStateInput,returnUrl:'https://client-b.example.com/'})).status,400)
+      assert.equal((await signed(b,'binding-component',singleStateInput)).status,403)
       assert.equal(calls.length,before)
       webGrant={...granted,func_info:[]}
       assert.equal((await issue(relayInput)).status,403)
+      assert.equal((await issue(singleStateInput)).status,403)
       assert.equal(count(),0)
     } finally { webGrant=granted;setDomains.run(JSON.stringify(['client-a.example.com']),a.id) }
+  })
+  await t.test('returnUrl without clientState uses one random state from issuance through tenant callback',async()=>{
+    const start=timer
+    try {
+      const res=await signed(a,'binding-component',singleStateInput)
+      assert.equal(res.status,200)
+      const {relayState,...rest}=await res.json()
+      assert.match(relayState,/^[0-9a-f]{32}$/)
+      assert.deepEqual(rest,{appId:authorizer,componentAppId:appId,webOAuthAuthorized:true,redirectUri:origin+relayPath})
+      const next=await signed(a,'binding-component',singleStateInput)
+      assert.equal(next.status,200)
+      assert.notEqual((await next.json()).relayState,relayState)
+      const params={code:bindingCode,state:relayState}
+      const expected=singleStateInput.returnUrl+'?'+new URLSearchParams(params)
+      for (let i=0;i<2;i++) {
+        const callback=await relayGet(params)
+        assert.equal(callback.status,302)
+        assert.equal(callback.headers.get('location'),expected)
+      }
+      timer=start+300_000
+      await deniedCallback(params,/会话无效或已过期/)
+    } finally { timer=start }
   })
   await t.test('relay persists a five-minute mapping; previews, malformed codes and retries do not consume it',async()=>{
     const start=timer, before=calls.length

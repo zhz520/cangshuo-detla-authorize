@@ -507,7 +507,7 @@ export class WechatOpenPlatform {
     const relay = returnUrl !== undefined || clientState !== undefined
     if (relay) {
       if (!this.bindingOrigin) fail('请先配置授权中心公网 HTTPS Origin',503)
-      if (typeof clientState !== 'string' || !bindingStatePattern.test(clientState)) fail('绑定状态须为 32 位十六进制')
+      if (clientState !== undefined && (typeof clientState !== 'string' || !bindingStatePattern.test(clientState))) fail('绑定状态须为 32 位十六进制')
       this.bindingReturnUrl(instanceId,returnUrl)
     }
     const {recheck} = await this.bindingWebGrant(instanceId,appId,account)
@@ -519,7 +519,7 @@ export class WechatOpenPlatform {
       const destination = this.bindingReturnUrl(instanceId,returnUrl) // domains may change during the provider request
       this.db.prepare('DELETE FROM wechat_binding_relays WHERE expires_at<=?').run(now)
       this.db.prepare(`INSERT INTO wechat_binding_relays(state_hash,instance_id,app_id,return_url,client_state_cipher,expires_at)
-        VALUES(?,?,?,?,?,?)`).run(hash(relayState),instanceId,appId,destination.href,seal(clientState,this.key),now+bindingRelayTtl)
+        VALUES(?,?,?,?,?,?)`).run(hash(relayState),instanceId,appId,destination.href,seal(clientState ?? relayState,this.key),now+bindingRelayTtl)
     })
     return { ...result, redirectUri:this.bindingOrigin + bindingCallbackPath, relayState }
   }

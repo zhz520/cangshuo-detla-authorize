@@ -12,15 +12,21 @@
 
 ## 微信开放平台
 
-**托管公众号通知绑定（0.9.13）**：实例使用签名接口 `POST /api/client/wechat-open/binding-component` 发起绑定、`POST /api/client/wechat-open/binding-openid` 兑换授权码。两步分别校验实例权益、所选公众号与当前组件的有效授权关系，并向微信核实该号当前的 `authorization_info.func_info` 含数字权限集 4。未授予权限返回 403，授权元数据异常返回 502，不降级为直连。
+**托管公众号通知绑定（0.9.14）**：实例使用签名接口 `POST /api/client/wechat-open/binding-component` 发起绑定、`POST /api/client/wechat-open/binding-openid` 兑换授权码。两步分别校验实例权益、所选公众号与当前组件的有效授权关系，并向微信核实该号当前的 `authorization_info.func_info` 含数字权限集 4。未授予权限返回 403，授权元数据异常返回 502，不降级为直连。
 
-发起接口只传业务字段 `{appId}` 时，仍原样返回 `{appId, componentAppId, webOAuthAuthorized: true}`。1.26.2 客户端同时传入 `returnUrl` 和 32 位十六进制 `clientState`，响应额外包含 `redirectUri` 和 `relayState`。前者仅取自可信配置 `AUTHORITY_PUBLIC_URL` 加固定路径 `/api/wechat/open-platform/binding-callback`，不使用请求头。返回地址必须是当前实例精确登记域名的 HTTPS 页面，不允许通配匹配、非标准端口、用户信息、查询串或片段。
+| 发起接口业务字段 | 响应与回跳 |
+| --- | --- |
+| `{appId}` | 原样返回 `{appId, componentAppId, webOAuthAuthorized: true}`，不创建中转会话。 |
+| `{appId, returnUrl}`（1.26.3 起） | 额外返回 `redirectUri` 和随机 32 位十六进制 `relayState`。实例用同一个 `relayState` 发起微信授权、保存绑定凭据并校验回跳；浏览器从授权 URL 保存的 state 与回跳一致。 |
+| `{appId, returnUrl, clientState}`（1.26.2） | 保留旧协议：微信授权使用返回的 `relayState`，实例回跳仍带原 `clientState`。显式传入的 `clientState` 必须是 32 位十六进制字符串，不能传 `null` 或空串代替省略。 |
 
-公开 GET 回调校验授权码和中转会话，再以 302 跳回原绑定页，仅携带编码后的 `code` 和原 `clientState`（查询参数 `state`）。回调不换码、不消费会话，禁止缓存及发送 Referer；预览、刷新和重试不影响后续跳转。SQLite 仅新增中转表及到期索引，存随机状态的摘要和加密的客户端状态，不保存授权码。会话满 5 分钟立即失效，签发新会话时清理过期记录；最终消费和身份校验仍在实例端。
+`redirectUri` 仅取自可信配置 `AUTHORITY_PUBLIC_URL` 加固定路径 `/api/wechat/open-platform/binding-callback`，不使用请求头。返回地址必须是当前实例精确登记域名的 HTTPS 页面，不允许通配匹配、非标准端口、用户信息、查询串或片段。
+
+公开 GET 回调校验授权码和中转会话，再以 302 跳回原绑定页，仅携带编码后的 `code` 和上表约定的 `state`。回调不换码、不消费会话，禁止缓存及发送 Referer；预览、刷新和重试不影响后续跳转。沿用 0.9.13 的 SQLite 中转表及到期索引，存随机状态的摘要和加密的回跳状态，不保存授权码。会话满 5 分钟立即失效，签发新会话时清理过期记录；最终消费和身份校验仍在实例端。
 
 先升级授权中心，再升级实例。**对已经切换中转的托管通知绑定**，微信开放平台「公众号开发域名」只需 `auth.kk520yy.com`，新租户不再新增域名。只传 `appId` 的旧客户端仍走原回调；确认不再有旧绑定流程或其他业务依赖后才移除原域名。此项不是授权事件、消息接收或直连公众号的域名配置。
 
-本地浏览器回归：在本仓库运行 `node test/e2e-wechat-binding-relay.mjs`。需要 Playwright Chromium 和 OpenSSL；也可通过 `E2E_CHROMIUM_EXECUTABLE`、`E2E_OPENSSL_EXECUTABLE` 指定已安装的程序。测试仅使用回环 HTTPS、模拟微信和临时 SQLite，验证重开数据库后跳转、刷新、返回重试及到期中文 400，不代表微信真机验收。
+本地浏览器回归：在本仓库运行 `node test/e2e-wechat-binding-relay.mjs`。需要 Playwright Chromium 和 OpenSSL；也可通过 `E2E_CHROMIUM_EXECUTABLE`、`E2E_OPENSSL_EXECUTABLE` 指定已安装的程序。测试仅使用回环 HTTPS、模拟租户/微信和临时 SQLite：重开数据库后，浏览器从授权 URL 保存到租户 sessionStorage 的 state 须与 302 回跳相同；另验证刷新、返回重试及到期中文 400。不运行产品前后端，也不代表微信真机验收。
 
 在「服务接入 → 微信开放平台」填写第三方平台 AppID、AppSecret、消息校验 Token 和 EncodingAESKey。公网根地址由 `AUTHORITY_PUBLIC_URL` 指定；在微信开放平台登记页面显示的授权域名、事件回调和部署出口 IP，并配置相应公众号权限。预发布阶段需微信授权测试名单。HTTPS 反代需转发事件与浏览器回调，禁止在访问日志保留授权码查询串。密钥与凭据加密存储；备份需包含 SQLite 与持久化加密密钥。
 

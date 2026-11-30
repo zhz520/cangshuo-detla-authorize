@@ -17,7 +17,7 @@ const dir=mkdtempSync(path.join(root,'authority-binding-browser-'))
 for (const name of ['TEMP','TMP','TMPDIR']) process.env[name]=dir
 const authority='https://authority.fixture.test', tenant='https://tenant.fixture.test'
 const appId='wx'+'2'.repeat(16), component='wx'+'1'.repeat(16), key=randomBytes(32)
-const clientState=randomBytes(16).toString('hex'), code='fixture@+&'
+const code='fixture@+&'
 let now=Date.now(), store, server, browser, step='TLS fixture'
 try {
   const {chromium}=await import('playwright')
@@ -44,7 +44,10 @@ try {
     aesKey:randomBytes(32).toString('base64').slice(0,-1)},'test')
   issuer.componentCache={token:'fixture',revision:issuer.row().revision,until:now+86400000}
   store.db.prepare('INSERT INTO wechat_open_accounts VALUES(?,?,?,?,?,?,?)').run(appId,id,component,'fixture','ACTIVE','fixture',Math.floor(now/1000))
-  const {redirectUri,relayState}=await issuer.bindingComponent(id,appId,tenant+'/binding',clientState)
+  const {redirectUri,relayState}=await issuer.bindingComponent(id,appId,tenant+'/binding')
+  assert.match(relayState,/^[a-f0-9]{32}$/)
+  const authorize=new URL('/authorize',authority)
+  authorize.search=new URLSearchParams({redirect_uri:redirectUri,state:relayState})
   const callback=new URL(redirectUri)
   assert.equal(callback.origin,authority)
   callback.search=new URLSearchParams({code,state:relayState})
@@ -56,10 +59,12 @@ try {
     const url=new URL(req.url,'https://'+req.headers.host)
     if (url.origin===authority && url.pathname===callback.pathname) return app.emit('request',req,res)
     res.setHeader('cache-control','no-store'); res.setHeader('content-type','text/html; charset=utf-8')
-    if (url.origin===authority && url.pathname==='/start')
+    if (url.origin===tenant && url.pathname==='/start')
+      return res.end('<a href="'+authorize.href.replaceAll('&','&amp;')+'">authorize</a>')
+    if (url.href===authorize.href)
       return res.end('<a href="'+callback.href.replaceAll('&','&amp;')+'">continue</a>')
     if (url.origin===tenant && url.pathname==='/binding') {
-      visits.push({paramsOK:url.searchParams.size===2 && url.searchParams.get('state')===clientState && url.searchParams.get('code')===code,
+      visits.push({paramsOK:url.searchParams.size===2 && url.searchParams.get('state')===relayState && url.searchParams.get('code')===code,
         noReferer:!req.headers.referer})
       return res.end('<h1>Tenant binding fixture</h1>')
     }
@@ -81,10 +86,16 @@ try {
   const landed=async()=>{
     await page.getByRole('heading',{name:'Tenant binding fixture'}).waitFor()
     assert.equal(new URL(page.url()).origin,tenant)
+    assert.ok(await page.evaluate(()=>sessionStorage.getItem('attempt.state')===new URL(location.href).searchParams.get('state')))
     assert.ok(visits.at(-1)?.paramsOK)
   }
+  step='remember outgoing state on tenant'
+  await page.goto(tenant+'/start')
+  const link=page.getByRole('link',{name:'authorize'})
+  await link.evaluate(a=>sessionStorage.setItem('attempt.state',new URL(a.href).searchParams.get('state')))
+  await link.click()
   step='302 to tenant'
-  await page.goto(authority+'/start');await click(302);await landed();assert.ok(visits.at(-1).noReferer)
+  await click(302);await landed();assert.ok(visits.at(-1).noReferer)
   step='refresh and back/retry'
   await page.reload();await landed();await page.goBack();await click(302);await landed()
   assert.ok(visits.at(-1).noReferer);assert.equal(visits.length,3)
@@ -94,7 +105,7 @@ try {
   await page.getByRole('heading',{name:'未能继续公众号绑定'}).waitFor()
   assert.match(await page.locator('p').innerText(),/会话无效或已过期/)
   assert.equal(new URL(page.url()).origin,authority);assert.equal(visits.length,3)
-  console.log('PASS: Chromium / persisted relay / tenant 302 / no Referer / refresh / back + retry 302 / TTL 400 zh-CN')
+  console.log('PASS: Chromium / persisted relay / authorize state = tenant sessionStorage = 302 callback state / no Referer / refresh / back + retry 302 / TTL 400 zh-CN')
 } catch {
   // Browser errors can include full navigation URLs; print only the failed assertion group.
   console.error('FAIL: isolated binding relay browser check: '+step);process.exitCode=1
