@@ -72,6 +72,9 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   const a=fixture('client-a'), b=fixture('client-b')
   const bindingCode='fixture-code@+&', bindingId='fixture_openid_01'
   let bindingResponse
+  const scope = id => ({funcscope_category:{id}})
+  const granted = {authorization_appid:authorizer,func_info:[scope(4)]}
+  let webGrant = granted
   let timer=Date.now(), calls=[], preauthGate
   const wx=new WechatOpenPlatform(store,sms.masterKey,{origin,clock:()=>timer,fetcher:async (url,req)=>{
     const action=url.pathname.split('/').at(-1)
@@ -103,7 +106,11 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
       assert.equal(body.authorization_code,'queryauthcode@@@fixture_01')
       return Response.json({authorization_info:{authorizer_appid:authorizer,authorizer_refresh_token:'test-refresh'}})
     }
-    if (action==='api_get_authorizer_info') return Response.json({authorizer_info:{nick_name:'测试号',user_name:originalId,service_type_info:{id:2}}})
+    if (action==='api_get_authorizer_info') {
+      assert.equal(body.component_appid,appId)
+      assert.equal(body.authorizer_appid,authorizer)
+      return Response.json({authorizer_info:{nick_name:'测试号',user_name:originalId,service_type_info:{id:2}},authorization_info:webGrant})
+    }
     if (action==='api_authorizer_token') {
       assert.equal(body.authorizer_refresh_token,'test-refresh')
       return Response.json({authorizer_access_token:'test-access',authorizer_refresh_token:'rotated-refresh',expires_in:7200})
@@ -251,8 +258,28 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
       assert.equal((await signed(a,'binding-openid',{appId:authorizer,code})).status,400)
     const component=await signed(a,'binding-component',{appId:authorizer})
     assert.equal(component.status,200)
-    assert.deepEqual(await component.json(),{componentAppId:appId})
-    assert.equal(calls.length,before)
+    assert.deepEqual(await component.json(),{appId:authorizer,componentAppId:appId,webOAuthAuthorized:true})
+    assert.deepEqual(calls.slice(before),['api_get_authorizer_info'])
+  })
+  await t.test('binding alone requires a current web grant for this account, including at code exchange',async()=>{
+    try {
+      for (const [grant,status] of [
+        [undefined,502],[{authorization_appid:authorizer},502],
+        [{...granted,func_info:[]},403],[{...granted,func_info:[scope(1),scope(2)]},403],
+        [{...granted,func_info:[scope('4')]},502],[{...granted,func_info:[scope(4),null]},502],
+        [{...granted,authorization_appid:secondAuthorizer},502],
+        [{...granted,authorizer_appid:secondAuthorizer},502],
+      ]) {
+        webGrant=grant
+        const before=calls.length
+        for(const action of ['binding-component','binding-openid'])
+          assert.equal((await signed(a,action,{appId:authorizer,code:bindingCode})).status,status)
+        assert.deepEqual(calls.slice(before),['api_get_authorizer_info','api_get_authorizer_info'])
+      }
+      // Non-OAuth operations do not require a delegated web grant.
+      webGrant={...granted,func_info:[scope(1)]}
+      assert.equal((await signed(a,'reply-rules',{appId:authorizer})).status,200)
+    } finally { webGrant=granted }
   })
   await t.test('binding code exchange returns only account-bound openid and does not replay a signed request',async()=>{
     bindingResponse=()=>Response.json({openid:bindingId,access_token:'fixture-oauth-token',refresh_token:'fixture-refresh-token',unionid:'fixture-unionid'})
@@ -261,9 +288,9 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
     const response=await signed(a,'binding-openid',exchange,a.license,nonce)
     assert.equal(response.status,200)
     assert.equal(response.headers.get('cache-control'),'no-store')
-    assert.deepEqual(await response.json(),{appId:authorizer,openid:bindingId})
+    assert.deepEqual(await response.json(),{appId:authorizer,openid:bindingId,webOAuthAuthorized:true})
     assert.equal((await signed(a,'binding-openid',exchange,a.license,nonce)).status,401)
-    assert.deepEqual(calls.slice(before),['binding-exchange'])
+    assert.deepEqual(calls.slice(before),['api_get_authorizer_info','binding-exchange'])
   })
   await t.test('binding errors are redacted and a revoked account cannot receive an in-flight result',async()=>{
     const exchange=()=>signed(a,'binding-openid',{appId:authorizer,code:bindingCode})
@@ -369,8 +396,10 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   assert.deepEqual(await (await rulesApi(a,{revision:2,rules:[defaultRule]})).json(),{revision:3,rules:[defaultRule]})
 
   assert.equal((await signed(b,'token',{appId:authorizer})).status,403)
+  webGrant={...granted,func_info:[scope(1)]}
   assert.deepEqual(await (await signed(a,'token',{appId:authorizer})).json(),{accessToken:'test-access'})
   assert.deepEqual(await (await signed(a,'token',{appId:authorizer})).json(),{accessToken:'test-access'})
+  webGrant=granted
   assert.equal(calls.filter(x=>x==='api_authorizer_token').length,1)
   const second=await launch(b)
   assert.equal((await fetch(base+second.path,{headers:{cookie:second.browserCookie}})).status,409)

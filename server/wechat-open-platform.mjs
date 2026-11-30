@@ -457,18 +457,37 @@ export class WechatOpenPlatform {
     if (!account) fail('公众号未授权给当前实例或授权已解除',403)
     return { componentAppId:config.app_id, revision:config.revision, authorizedAt:account.event_time }
   }
-  bindingComponent(instanceId, appId) {
-    const {componentAppId} = this.bindingAccount(instanceId,appId)
-    return { componentAppId }
+  async bindingWebGrant(instanceId, appId, account) {
+    const recheck = () => {
+      const current = this.bindingAccount(instanceId,appId)
+      if (current.componentAppId !== account.componentAppId || current.revision !== account.revision ||
+          current.authorizedAt !== account.authorizedAt) fail('公众号授权已变化，请重新绑定',409)
+    }
+    const token = await this.component(this.config())
+    recheck()
+    // ACTIVE is account ownership, not a grant for delegated web OAuth. Do not cache across start and callback.
+    const meta = await this.wx('api_get_authorizer_info',{component_appid:account.componentAppId,authorizer_appid:appId},token)
+    recheck()
+    const grant = meta.authorization_info
+    const ids = [grant?.authorization_appid,grant?.authorizer_appid].filter(id => id !== undefined)
+    if (!ids.length || ids.some(id => id !== appId) || ![0,1,2].includes(meta.authorizer_info?.service_type_info?.id) ||
+        Object.hasOwn(meta.authorizer_info,'MiniProgramInfo') || !Array.isArray(grant?.func_info) ||
+        !grant.func_info.every(item => Number.isSafeInteger(item?.funcscope_category?.id)))
+      fail('无法核实当前公众号的网页授权权限，请联系平台运营',502)
+    if (!grant.func_info.some(item => item?.funcscope_category?.id === 4))
+      fail('当前公众号未向第三方平台授予网页授权权限，请核对权限并重新授权',403)
+    return {token,recheck}
+  }
+  async bindingComponent(instanceId, appId) {
+    const account = this.bindingAccount(instanceId,appId)
+    const {recheck} = await this.bindingWebGrant(instanceId,appId,account)
+    recheck()
+    return { appId, componentAppId:account.componentAppId, webOAuthAuthorized:true }
   }
   async bindingOpenid(instanceId, appId, code) {
     const account = this.bindingAccount(instanceId,appId)
     if (typeof code !== 'string' || !/^[!-~]{1,256}$/.test(code)) fail('绑定授权码无效')
-    const recheck = () => {
-      const current = this.bindingAccount(instanceId,appId)
-      if (current.revision !== account.revision || current.authorizedAt !== account.authorizedAt) fail('公众号授权已变化，请重新绑定',409)
-    }
-    const token = await this.component(this.config())
+    const {token,recheck} = await this.bindingWebGrant(instanceId,appId,account)
     recheck()
     const url = new URL('https://api.weixin.qq.com/sns/oauth2/component/access_token')
     url.search = new URLSearchParams({appid:appId,code,grant_type:'authorization_code',component_appid:account.componentAppId,component_access_token:token})
@@ -486,7 +505,7 @@ export class WechatOpenPlatform {
     if (typeof data?.openid !== 'string' || !/^[A-Za-z0-9_-]{10,128}$/.test(data.openid) ||
         (Object.hasOwn(data,'appid') && data.appid !== appId)) fail('微信未返回有效的公众号用户标识',502)
     recheck()
-    return { appId, openid:data.openid }
+    return { appId, openid:data.openid, webOAuthAuthorized:true }
   }
   async accessToken(instanceId,appId) {
     if (!idPattern.test(appId || '')) fail('公众号参数无效')
