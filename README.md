@@ -12,9 +12,15 @@
 
 ## 微信开放平台
 
-**托管公众号通知绑定（0.9.12）**：实例使用原有签名接口 `POST /api/client/wechat-open/binding-component` 发起绑定、`POST /api/client/wechat-open/binding-openid` 兑换授权码。两步分别校验实例权益、所选公众号与当前组件的有效授权关系，并向微信核实该号当前的 `authorization_info.func_info` 含数字权限集 4。仅有本地 `ACTIVE` 记录不代表具备网页授权权限。此条件不适用于通用访问凭据、模板或自动回复。
+**托管公众号通知绑定（0.9.13）**：实例使用签名接口 `POST /api/client/wechat-open/binding-component` 发起绑定、`POST /api/client/wechat-open/binding-openid` 兑换授权码。两步分别校验实例权益、所选公众号与当前组件的有效授权关系，并向微信核实该号当前的 `authorization_info.func_info` 含数字权限集 4。未授予权限返回 403，授权元数据异常返回 502，不降级为直连。
 
-成功时，两处均返回请求的 `appId` 和布尔值 `webOAuthAuthorized: true`；发起接口保留 `componentAppId`，兑换接口保留 `openid`。微信明确未授予权限集 4 时，两处均返回 HTTP 403，不生成绑定地址、不兑换授权码；授权元数据缺失、格式异常或所属账号不符时返回 502，不降级到直连。原 1.26.0 客户端可读取成功响应并接收拒绝；要求显式权限证明的 1.26.1 客户端连接旧中心时会拒绝绑定，故应先更新中心。本变更不修改数据库结构或既有授权。
+发起接口只传业务字段 `{appId}` 时，仍原样返回 `{appId, componentAppId, webOAuthAuthorized: true}`。1.26.2 客户端同时传入 `returnUrl` 和 32 位十六进制 `clientState`，响应额外包含 `redirectUri` 和 `relayState`。前者仅取自可信配置 `AUTHORITY_PUBLIC_URL` 加固定路径 `/api/wechat/open-platform/binding-callback`，不使用请求头。返回地址必须是当前实例精确登记域名的 HTTPS 页面，不允许通配匹配、非标准端口、用户信息、查询串或片段。
+
+公开 GET 回调校验授权码和中转会话，再以 302 跳回原绑定页，仅携带编码后的 `code` 和原 `clientState`（查询参数 `state`）。回调不换码、不消费会话，禁止缓存及发送 Referer；预览、刷新和重试不影响后续跳转。SQLite 仅新增中转表及到期索引，存随机状态的摘要和加密的客户端状态，不保存授权码。会话满 5 分钟立即失效，签发新会话时清理过期记录；最终消费和身份校验仍在实例端。
+
+先升级授权中心，再升级实例。**对已经切换中转的托管通知绑定**，微信开放平台「公众号开发域名」只需 `auth.kk520yy.com`，新租户不再新增域名。只传 `appId` 的旧客户端仍走原回调；确认不再有旧绑定流程或其他业务依赖后才移除原域名。此项不是授权事件、消息接收或直连公众号的域名配置。
+
+本地浏览器回归：在本仓库运行 `node test/e2e-wechat-binding-relay.mjs`。需要 Playwright Chromium 和 OpenSSL；也可通过 `E2E_CHROMIUM_EXECUTABLE`、`E2E_OPENSSL_EXECUTABLE` 指定已安装的程序。测试仅使用回环 HTTPS、模拟微信和临时 SQLite，验证重开数据库后跳转、刷新、返回重试及到期中文 400，不代表微信真机验收。
 
 在「服务接入 → 微信开放平台」填写第三方平台 AppID、AppSecret、消息校验 Token 和 EncodingAESKey。公网根地址由 `AUTHORITY_PUBLIC_URL` 指定；在微信开放平台登记页面显示的授权域名、事件回调和部署出口 IP，并配置相应公众号权限。预发布阶段需微信授权测试名单。HTTPS 反代需转发事件与浏览器回调，禁止在访问日志保留授权码查询串。密钥与凭据加密存储；备份需包含 SQLite 与持久化加密密钥。
 
@@ -26,7 +32,7 @@ Nginx 可在授权中心站点引用 [微信开放平台反代片段](deploy/wec
 
 收到微信票据后，有有效公众号权益及授权中心网关凭据的客户管理员可在客户后台扫码接入多个公众号。消息回调先验签、解密并核对公众号原始 ID 和实例权益，再按该公众号的规则返回加密的被动文本回复。授权中心不存储入站正文、不转发到客服。若账号在上一版本已扫码，重新扫码可补齐归属校验所需的公众号原始 ID；不会替换已有直连登录或通知发件号。「公众号模板」提供 19 套默认文案例及字段建议，与被动回复无关。
 
-绑定收件人时，客户实例通过既有签名 POST 网关调用 `/api/client/wechat-open/binding-component`（业务字段 `{appId}` → `{componentAppId}`）和 `/api/client/wechat-open/binding-openid`（`{appId,code}` → `{appId,openid}`）。两个请求均须携带原实例 license 并参与签名，只允许操作本实例已授权、当前平台下的有效公众号。授权中心使用自己的 component access token 为指定公众号换取 OpenID；不向实例返回 OAuth 凭据，不记录授权码、换码 URL 或 OpenID。
+两个绑定接口均须携带原实例 license 并参与签名。兑换接口保持不变：授权中心使用自己的 component access token 兑换并仅返回 `{appId, openid, webOAuthAuthorized: true}`；不向实例返回 OAuth 令牌，不记录授权码、换码 URL 或 OpenID。
 
 电竞系统的「公众号模板 → 新增方案 / 编辑 → 字段映射」左侧填写微信给出的变量名，右侧按中文或字段键搜索系统数据源。优先列出当前角色、场景常用项，其余按业务分组；选项是字段定义，不代表每条事件都有该值。此目录不适用于其他产品。
 变更发送端字段时，在授权中心运行 `node scripts/check-wechat-sources.mjs <Delta源码根目录>`，核对 Java 发送白名单、客户后台名称和授权中心目录。

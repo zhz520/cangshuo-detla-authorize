@@ -2,6 +2,7 @@ import { createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node
 import { fail } from './store.mjs'
 import { open, seal } from './sms.mjs'
 import { encryptedTextReply, normalizeReplyRules, selectReply } from './wechat-open-replies.mjs'
+import { ensureWechatBindingRelays } from './migrations/wechat-binding-relays.mjs'
 
 const idPattern = /^wx[a-zA-Z0-9]{16}$/
 const originalIdPattern = /^gh_[A-Za-z0-9_]{1,64}$/
@@ -11,6 +12,10 @@ const expires = (now, seconds) => now + Math.max(0, Number(seconds) - 120) * 100
 const eventPath = '/api/wechat/open-platform/events'
 export const wechatMessagePrefix = '/api/wechat/open-platform/messages/'
 const callbackPath = '/api/wechat/open-platform/complete'
+export const bindingCallbackPath = '/api/wechat/open-platform/binding-callback'
+const bindingRelayTtl = 5 * 60_000
+const bindingStatePattern = /^[0-9a-f]{32}$/i
+const validBindingCode = code => typeof code === 'string' && /^[!-~]{1,256}$/.test(code)
 const launchPath = '/api/wechat/open-platform/launch'
 const feature = 'official_wechat_notifications'
 const callbackWindow = 600
@@ -64,7 +69,13 @@ export class WechatOpenPlatform {
     this.now = clock
     try {
       const url = new URL(origin)
-      if (url.protocol === 'https:' && url.href === url.origin + '/') this.origin = url.origin
+      if (url.protocol === 'https:' && url.href === url.origin + '/') {
+        this.origin = url.origin
+        // The binding relay requires an explicitly configured HTTPS DNS origin, never
+        // loopback, an IP literal, userinfo, or a path that URL normalized to '/'.
+        if (/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*(?::[0-9]+)?\/?$/i.test(origin) &&
+            !/\.(?:localhost|local)$/i.test(url.hostname)) this.bindingOrigin = url.origin
+      }
     } catch { /* Never derive credential callbacks from request headers. */ }
     this.inflight = new Map()
     this.startingInstances = new Set()
@@ -100,6 +111,7 @@ export class WechatOpenPlatform {
       );
       CREATE INDEX IF NOT EXISTS wechat_open_reply_receipts_expiry ON wechat_open_reply_receipts(expires_at);
     `)
+    ensureWechatBindingRelays(this.db)
   }
 
   row() { return this.db.prepare('SELECT * FROM wechat_open_component WHERE id=1').get() }
@@ -478,15 +490,56 @@ export class WechatOpenPlatform {
       fail('当前公众号未向第三方平台授予网页授权权限，请核对权限并重新授权',403)
     return {token,recheck}
   }
-  async bindingComponent(instanceId, appId) {
+  bindingReturnUrl(instanceId, raw) {
+    // Match the literal authority before parsing: URL normalizes backslashes, empty userinfo,
+    // and some noncanonical hosts. Empty '?' / '#' are not detectable via search / hash.
+    const authority = typeof raw === 'string' && raw.length <= 2048 &&
+      !/[\\?#\s\x00-\x1f\x7f]/u.test(raw) && /^https:\/\/([a-z0-9.-]+)(?::443)?(?:\/|$)/i.exec(raw)
+    const url = authority && URL.parse(raw)
+    if (!url || url.host !== authority[1].toLowerCase()) fail('绑定返回地址须为无参数、无片段的 HTTPS 地址')
+    const instance = this.db.prepare('SELECT domains FROM instances WHERE id=?').get(instanceId)
+    const domains = instance && JSON.parse(instance.domains)
+    if (!Array.isArray(domains) || !domains.includes(url.host)) fail('绑定返回域名未在当前实例精确登记')
+    return url
+  }
+  async bindingComponent(instanceId, appId, returnUrl, clientState) {
     const account = this.bindingAccount(instanceId,appId)
+    const relay = returnUrl !== undefined || clientState !== undefined
+    if (relay) {
+      if (!this.bindingOrigin) fail('请先配置授权中心公网 HTTPS Origin',503)
+      if (typeof clientState !== 'string' || !bindingStatePattern.test(clientState)) fail('绑定状态须为 32 位十六进制')
+      this.bindingReturnUrl(instanceId,returnUrl)
+    }
     const {recheck} = await this.bindingWebGrant(instanceId,appId,account)
     recheck()
-    return { appId, componentAppId:account.componentAppId, webOAuthAuthorized:true }
+    const result = { appId, componentAppId:account.componentAppId, webOAuthAuthorized:true }
+    if (!relay) return result
+    const relayState = randomBytes(16).toString('hex'), now = this.now()
+    this.store.transaction(() => {
+      const destination = this.bindingReturnUrl(instanceId,returnUrl) // domains may change during the provider request
+      this.db.prepare('DELETE FROM wechat_binding_relays WHERE expires_at<=?').run(now)
+      this.db.prepare(`INSERT INTO wechat_binding_relays(state_hash,instance_id,app_id,return_url,client_state_cipher,expires_at)
+        VALUES(?,?,?,?,?,?)`).run(hash(relayState),instanceId,appId,destination.href,seal(clientState,this.key),now+bindingRelayTtl)
+    })
+    return { ...result, redirectUri:this.bindingOrigin + bindingCallbackPath, relayState }
+  }
+  bindingCallback(query) {
+    const state = query.get('state'), code = query.get('code')
+    if (query.getAll('state').length !== 1 || !bindingStatePattern.test(state || '')) fail('绑定会话无效或已过期，请重新发起绑定')
+    if (query.getAll('code').length !== 1 || !validBindingCode(code)) fail('微信绑定授权码无效，请重新发起绑定')
+    // Preview, refresh and retry must not consume state or exchange the one-shot code.
+    const row = this.db.prepare(`SELECT r.instance_id,r.return_url,r.client_state_cipher FROM wechat_binding_relays r
+      JOIN wechat_open_accounts a ON a.app_id=r.app_id AND a.instance_id=r.instance_id AND a.status='ACTIVE'
+      JOIN wechat_open_component c ON c.app_id=a.component_id AND c.enabled=1
+      WHERE r.state_hash=? AND r.expires_at>?`).get(hash(state),this.now())
+    if (!row) fail('绑定会话无效或已过期，请重新发起绑定')
+    const destination = this.bindingReturnUrl(row.instance_id,row.return_url)
+    destination.search = new URLSearchParams({code,state:open(row.client_state_cipher,this.key)})
+    return destination.href
   }
   async bindingOpenid(instanceId, appId, code) {
     const account = this.bindingAccount(instanceId,appId)
-    if (typeof code !== 'string' || !/^[!-~]{1,256}$/.test(code)) fail('绑定授权码无效')
+    if (!validBindingCode(code)) fail('绑定授权码无效')
     const {token,recheck} = await this.bindingWebGrant(instanceId,appId,account)
     recheck()
     const url = new URL('https://api.weixin.qq.com/sns/oauth2/component/access_token')

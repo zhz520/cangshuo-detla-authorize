@@ -12,7 +12,7 @@ import { Support } from './support.mjs'
 import { UsageBilling } from './usage.mjs'
 import { IdentityVerificationService } from './identity.mjs'
 import { IdentityProviderSettings } from './identity-provider-settings.mjs'
-import { WechatOpenPlatform, wechatMessagePrefix } from './wechat-open-platform.mjs'
+import { WechatOpenPlatform, wechatMessagePrefix, bindingCallbackPath } from './wechat-open-platform.mjs'
 import { IdentityPackageService } from './identity-packages.mjs'
 import { IdentityPackagePaymentService } from './identity-payments.mjs'
 import { SmsService } from './sms.mjs'
@@ -62,6 +62,16 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
     const json = (data, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(data)) }
     try {
       const url = new URL(request.url, 'http://localhost'), route = url.pathname, method = request.method
+      if (route === bindingCallbackPath && method === 'GET') {
+        response.setHeader('Referrer-Policy','no-referrer')
+        try {
+          response.writeHead(302,{Location:wechat.bindingCallback(url.searchParams)})
+          return response.end()
+        } catch (error) {
+          if (!(error instanceof HttpError)) throw error
+          return wechatBrowserPage(response,error.status,'未能继续公众号绑定',error.message)
+        }
+      }
       const wxPlatformEvent = route === '/api/wechat/open-platform/events'
       const wxAccountMessage = route.startsWith(wechatMessagePrefix)
       if ((wxPlatformEvent || wxAccountMessage) && method === 'POST') {
@@ -220,7 +230,7 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         if (route === '/api/client/wechat-open/status') return json(wechat.status())
         if (route === '/api/client/wechat-open/start') return json(await wechat.start(caller))
         if (route === '/api/client/wechat-open/progress') return json(wechat.progress(caller,body.state))
-        if (route === '/api/client/wechat-open/binding-component') return json(await wechat.bindingComponent(caller,body.appId))
+        if (route === '/api/client/wechat-open/binding-component') return json(await wechat.bindingComponent(caller,body.appId,body.returnUrl,body.clientState))
         if (route === '/api/client/wechat-open/binding-openid') return json(await wechat.bindingOpenid(caller,body.appId,body.code))
         if (route === '/api/client/wechat-open/token') return json(await wechat.accessToken(caller,body.appId))
         if (route === '/api/client/wechat-open/reply-rules') return json(wechat.replyRules(caller,body))

@@ -138,12 +138,12 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
   for (const value of [appSecret,token,settings.aesKey]) assert.ok(!JSON.stringify(safe).includes(value))
   assert.notEqual(wx.row().secret_cipher,appSecret)
 
-  function signed(client, action, data={}, license=client.license, nonce=randomUUID()) {
+  function signed(client, action, data={}, license=client.license, nonce=randomUUID(), headers={}) {
     const path='/api/client/wechat-open/'+action
     const body=JSON.stringify({license,...data}), timestamp=String(Date.now())
     const signature=createHmac('sha256',client.secret).update(['POST',path,timestamp,nonce,'',sha256(body)].join('\n')).digest('hex')
     return fetch(base+path,{method:'POST',headers:{'content-type':'application/json','x-sms-instance':client.id,
-      'x-sms-timestamp':timestamp,'x-sms-nonce':nonce,'x-sms-signature':signature},body})
+      'x-sms-timestamp':timestamp,'x-sms-nonce':nonce,'x-sms-signature':signature,...headers},body})
   }
   assert.equal((await signed(a,'start')).status,503)
   assert.equal((await signed(a,'status',{},b.license)).status,403)
@@ -260,6 +260,101 @@ test('Open Platform settings, authenticated instance flow, ownership, revoke and
     assert.equal(component.status,200)
     assert.deepEqual(await component.json(),{appId:authorizer,componentAppId:appId,webOAuthAuthorized:true})
     assert.deepEqual(calls.slice(before),['api_get_authorizer_info'])
+  })
+  const relayPath='/api/wechat/open-platform/binding-callback'
+  const relayInput={appId:authorizer,returnUrl:'https://client-a.example.com/h5/wechat-binding',clientState:'aB12'.repeat(8)}
+  const relayGet=params=>fetch(base+relayPath+'?'+new URLSearchParams(params),{redirect:'manual'})
+  async function deniedCallback(params,reason) {
+    const res=await relayGet(params)
+    assert.equal(res.status,400)
+    assert.equal(res.headers.has('location'),false)
+    assert.match(res.headers.get('content-type'),/text\/html; charset=utf-8/)
+    assert.equal(res.headers.get('cache-control'),'no-store')
+    assert.equal(res.headers.get('referrer-policy'),'no-referrer')
+    const page=await res.text()
+    assert.match(page,reason)
+    assert.ok(!page.includes(bindingCode))
+  }
+  await t.test('relay requires the signed instance, exact HTTPS domain, valid state and a current web grant',async()=>{
+    const issue=fields=>signed(a,'binding-component',fields)
+    const before=calls.length
+    const count=()=>store.db.prepare('SELECT count(*) AS n FROM wechat_binding_relays').get().n
+    assert.equal(count(),0,'old appId-only requests must not issue relay state')
+    assert.equal((await send('/api/client/wechat-open/binding-component',relayInput)).status,401)
+    assert.equal((await signed(b,'binding-component',{...relayInput,returnUrl:'https://client-b.example.com/'})).status,403)
+    assert.equal((await signed(a,'binding-component',relayInput,b.license)).status,403)
+    const domains=JSON.stringify(['client-a.example.com','*.group.example.com'])
+    const setDomains=store.db.prepare('UPDATE instances SET domains=? WHERE id=?')
+    setDomains.run(domains,a.id)
+    try {
+      for (const returnUrl of [undefined,null,[], 'http://client-a.example.com/', '//client-a.example.com/',
+        'https://client-b.example.com/', 'https://sub.client-a.example.com/', 'https://app.group.example.com/',
+        'https://client-a.example.com.evil.example/', 'https://client-a.example.com:8443/',
+        'https://other@client-a.example.com/', 'https://client-a.example.com@other.example/',
+        'https://client-a.example.com/a?x=1', 'https://client-a.example.com/a#foo',
+        'https://client-a.example.com/?', 'https://client-a.example.com/#', 'https://client-a.example.com/\\other.example/'])
+        assert.equal((await issue({...relayInput,returnUrl})).status,400)
+      for (const clientState of [undefined,null,{},'', 'f'.repeat(31),'f'.repeat(33),'z'.repeat(32)])
+        assert.equal((await issue({...relayInput,clientState})).status,400)
+      assert.equal(calls.length,before)
+      webGrant={...granted,func_info:[]}
+      assert.equal((await issue(relayInput)).status,403)
+      assert.equal(count(),0)
+    } finally { webGrant=granted;setDomains.run(JSON.stringify(['client-a.example.com']),a.id) }
+  })
+  await t.test('relay persists a five-minute mapping; previews, malformed codes and retries do not consume it',async()=>{
+    const start=timer, before=calls.length
+    const res=await signed(a,'binding-component',relayInput,a.license,randomUUID(),
+      {'x-forwarded-host':'not-authority.example','x-forwarded-proto':'http'})
+    assert.equal(res.status,200)
+    const {relayState,...rest}=await res.json()
+    assert.deepEqual(rest,{appId:authorizer,componentAppId:appId,webOAuthAuthorized:true,redirectUri:origin+relayPath})
+    assert.match(relayState,/^[a-f0-9]{32}$/)
+    assert.notEqual(relayState,relayInput.clientState)
+    const lookup=()=>store.db.prepare('SELECT * FROM wechat_binding_relays WHERE state_hash=?').get(sha256(relayState))
+    assert.equal(lookup().expires_at,start+300_000)
+    assert.notEqual(lookup().client_state_cipher,relayInput.clientState)
+    const params={code:bindingCode,state:relayState}
+    const expected=relayInput.returnUrl+'?'+new URLSearchParams({code:bindingCode,state:relayInput.clientState})
+    const reloaded=new WechatOpenPlatform(store,sms.masterKey,{origin,clock:()=>timer})
+    assert.equal(reloaded.bindingCallback(new URLSearchParams(params)),expected)
+    assert.equal((await relayGet(params)).headers.get('location'),expected)
+    await deniedCallback({code:bindingCode,state:'0'.repeat(32)},/会话无效或已过期/)
+    await deniedCallback({code:bindingCode},/会话无效或已过期/)
+    for (const code of ['', 'contains space', 'a'.repeat(257), 'x\ny'])
+      await deniedCallback({...params,code},/授权码无效/)
+    await deniedCallback([['state',relayState],['code',bindingCode],['code','another']],/授权码无效/)
+    await deniedCallback([['state',relayState],['state',relayState],['code',bindingCode]],/会话无效或已过期/)
+    const setDomains=store.db.prepare('UPDATE instances SET domains=? WHERE id=?')
+    try {
+      setDomains.run('["changed.example.com"]',a.id)
+      await deniedCallback(params,/未在当前实例精确登记/)
+      setDomains.run('["client-a.example.com"]',a.id)
+      timer=start+299_999
+      for (let i=0;i<2;i++) {
+        const retry=await relayGet({...params,returnUrl:'https://client-b.example.com/'})
+        assert.equal(retry.status,302)
+        assert.equal(retry.headers.get('location'),expected)
+        assert.equal(retry.headers.get('cache-control'),'no-store')
+        assert.equal(retry.headers.get('referrer-policy'),'no-referrer')
+      }
+      assert.deepEqual(calls.slice(before),['api_get_authorizer_info'],'GET never calls WeChat')
+      timer=start+300_000
+      await deniedCallback(params,/会话无效或已过期/)
+      const next=await signed(a,'binding-component',relayInput)
+      assert.equal(next.status,200)
+      assert.notEqual((await next.json()).relayState,relayState)
+      assert.equal(lookup(),undefined,'issuing the next mapping removes expired rows')
+    } finally {timer=start;setDomains.run('["client-a.example.com"]',a.id)}
+  })
+  await t.test('relay fails closed without a configured bare public HTTPS origin',async()=>{
+    for (const bad of ['', 'http://authority.example','https://u:p@authority.example','https://authority.example/path',
+      'https://authority.example/path/..','https://authority.example/?','https://authority.example/#',
+      'https:///authority.example','https://localhost','https://127.0.0.1','https://[::1]']) {
+      const service=new WechatOpenPlatform(store,sms.masterKey,{origin:bad,fetcher:()=>assert.fail('unexpected provider call')})
+      await assert.rejects(service.bindingComponent(a.id,authorizer,relayInput.returnUrl,relayInput.clientState),
+        e=>e.status===503 && /公网 HTTPS Origin/.test(e.message))
+    }
   })
   await t.test('binding alone requires a current web grant for this account, including at code exchange',async()=>{
     try {
