@@ -1,3 +1,4 @@
+import metadata from '../package.json' with { type: 'json' }
 import { motionCss } from './presentation/motion.mjs'
 import { isMobileWechat, checkoutPath } from './checkout-scene.mjs'
 import { createServer } from 'node:http'
@@ -155,7 +156,7 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         }
       }
       if (route.startsWith('/api/support/')) return await support.handle(request, response, url, body, json, secureCookie)
-      if (route === '/health' && method === 'GET') return json({ ok: true, service: 'cangshuo-detla-authorize' })
+      if (route === '/health' && method === 'GET') return json({ ok: true, service: 'cangshuo-detla-authorize', version: metadata.version })
       if (route === '/api/client/checkout' && method === 'POST') {
         const ip=String(request.headers['x-forwarded-for']||request.socket.remoteAddress||'').split(',',1)[0].trim()
         const now=Date.now(),entry=checkoutAttempts.get(ip)

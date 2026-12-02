@@ -32,7 +32,7 @@ function setup() {
   const instance = randomUUID()
   store.createInstance({ id: instance, customerId: 'pkg-customer', projectId: project, name: '套餐实例', domains: ['pkg.example.com'] }, 'owner')
   const sms = new SmsService(store, { masterKey: Buffer.alloc(32, 4).toString('base64'), defaultMode: 'HYBRID', defaultPriceCents: 5 })
-  const payments = { validateToken: token => token, ensureMethodsConfigured: () => {}, wechatConfig: () => ({ merchantId: 'mch-test', appId: 'app-test', officialAppId: 'official-test', notifyUrl: 'https://example.invalid/notify' }), css: () => '', renderMessage: () => '', renderPaid: () => '', qr: { toString: async () => '<svg/>' } }
+  const payments = { pendingPrepays: new Map(), oncePerPrepay: PaymentService.prototype.oncePerPrepay, validateToken: token => token, ensureMethodsConfigured: () => {}, wechatConfig: () => ({ merchantId: 'mch-test', appId: 'app-test', officialAppId: 'official-test', notifyUrl: 'https://example.invalid/notify' }), css: () => '', renderMessage: () => '', renderPaid: () => '', qr: { toString: async () => '<svg/>' } }
   const service = new SmsPackagePaymentService(store, { sms, payments })
   return { store, project, instance, sms, service, payments }
 }
@@ -138,7 +138,7 @@ test('SMS and identity checkout prefer official QR/JSAPI, validate project gate,
       assert.doesNotMatch(mobilePage, /<svg/)
       store.db.prepare("UPDATE projects SET payment_methods='[]' WHERE id=?").run(project)
       assert.equal(checkout.summary(token).paymentReady, false)
-      await assert.rejects(() => checkout.prepay(token), /扫码支付未启用/)
+      await assert.rejects(() => checkout.prepay(token), /未启用该支付方式/)
       store.db.prepare('UPDATE projects SET payment_methods=? WHERE id=?').run('["NATIVE"]', project)
     }
     assert.equal(calls.length, 2)
@@ -220,7 +220,6 @@ test('both OFFICIAL-only packages: QR outside mobile WeChat, OAuth in mobile WeC
       const call = calls.at(-1)
       assert.equal(call.amount.total, amount)
       assert.ok(call.out_trade_no.length <= 32)
-      await assert.rejects(service.prepayOfficial(token, 'other-openid'), /首次发起/)
       const transaction = { out_trade_no: call.out_trade_no, transaction_id: 'test-' + kind, mchid: config.merchantId, appid: config.officialAppId, trade_type: 'JSAPI', payer: { openid: call.payer.openid }, amount: { total: amount, currency: 'CNY' } }
       await assert.rejects(service.notification({ ...transaction, amount: { total: amount + 1 } }, config), /金额/)
       await assert.rejects(service.notification({ ...transaction, trade_type: 'NATIVE' }, config), /交易类型/)

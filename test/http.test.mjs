@@ -1,3 +1,4 @@
+import metadata from '../package.json' with { type: 'json' }
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {generateKeyPairSync,randomUUID} from 'node:crypto'
@@ -11,7 +12,7 @@ test('operations HTTP routes support a complete isolated customer/project/licens
  const base='http://127.0.0.1:'+server.address().port;let cookie='',csrf='';const checked=[]
  async function call(route,method='GET',body,expected=200){const response=await fetch(base+route,{method,headers:{Cookie:cookie,'X-CSRF-Token':csrf,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});const result=await response.json();assert.equal(response.status,expected,method+' '+route+': '+JSON.stringify(result));checked.push(method+' '+route);return {result,response}}
  try{
-  await call('/health');await call('/api/session');await call('/api/data','GET',undefined,401)
+  assert.equal((await call('/health')).result.version, metadata.version);await call('/api/session');await call('/api/data','GET',undefined,401)
   await call('/api/wechat-template-schemes','GET',undefined,401)
   const login=await call('/api/login','POST',{username:'owner',password:'HTTP-test-only-password-2026'});cookie=login.response.headers.get('set-cookie').split(';')[0];csrf=login.result.csrf
   await call('/api/data');await call('/api/public-key')

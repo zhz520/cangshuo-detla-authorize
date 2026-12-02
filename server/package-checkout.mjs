@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { checkoutPath, officialCheckoutScene } from './checkout-scene.mjs'
+import { merchantNumber, rotateUnpaidPayment, savePrepay, validateOfficialNotification } from './payment-attempt.mjs'
 import { fail } from './store.mjs'
 
 const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
@@ -20,92 +21,49 @@ export function packageOfficialContext(service, token) {
 }
 
 export function validatePackageNotification(transaction, payment, config) {
-  const appId = payment.method === 'OFFICIAL' ? config.officialAppId : (config.appId || config.officialAppId)
-  if (transaction.mchid !== config.merchantId || !appId || transaction.appid !== appId) {
-    fail('微信支付通知商户或 AppID 不匹配', 409)
-  }
-  const tradeType = payment.method === 'OFFICIAL' ? 'JSAPI' : 'NATIVE'
-  if ((transaction.trade_type || payment.method === 'OFFICIAL') && transaction.trade_type !== tradeType) {
-    fail('微信支付通知交易类型不匹配', 409)
-  }
-  if (payment.method === 'OFFICIAL' && transaction.payer?.openid !== payment.openid) {
-    fail('微信支付通知付款人不匹配', 409)
+  if (payment.method === 'OFFICIAL') validateOfficialNotification(transaction, payment, config)
+  else {
+    const appId = config.appId || config.officialAppId
+    if (transaction.mchid !== config.merchantId || !appId || transaction.appid !== appId) fail('微信支付通知商户或 AppID 不匹配', 409)
+    if (transaction.trade_type && transaction.trade_type !== 'NATIVE') fail('微信支付通知交易类型不匹配', 409)
   }
   if (transaction.amount?.total !== payment.order_amount || payment.amount_cents !== payment.order_amount ||
       (transaction.amount?.currency && transaction.amount.currency !== 'CNY')) fail('微信支付通知金额不匹配', 409)
 }
 
-const packageOutTradeNo = kind =>
-  (kind === 'sms' ? 'SMSPKG' : 'IDPKG') + randomUUID().replaceAll('-', '').slice(0, 26)
-
-/**
- * Switch an unpaid package payment from a disabled channel to the selected
- * enabled channel. The old WeChat order is closed first, then a new merchant
- * order number is used; a closed out_trade_no is never reused.
- */
-export async function switchPackagePayment(service, token, kind, method, openid = null) {
-  const context = service.context(token)
-  if (context.summary.status !== 'UNPAID') fail('套餐已付款或正在确认，请返回收款页查单', 409)
-  if (!context.summary.methods.includes(method)) fail('当前套餐未启用该支付方式', 503)
+export async function prepayPackage(service, token, kind, label, method, openid = null) {
   const { payments, store } = service
-  const table = kind === 'sms' ? 'sms_package_payments' : 'identity_package_payments'
-  const select = store.db.prepare(`SELECT * FROM ${table} WHERE package_order_id=?`)
-  if (!context.payment || context.payment.method === method) return context.payment
-  if (context.payment.status === 'PAID') fail('套餐已付款，请返回收款页查单', 409)
-  return payments.oncePerPrepay('switch:' + context.row.order_id, async () => {
-    let current = select.get(context.row.order_id)
-    if (!current || current.method === method) return current
+  const orderId = service.summary(token).orderId
+  return payments.oncePerPrepay(kind + ':' + orderId, async () => {
+    const { summary, row, payment: existing } = service.context(token)
+    if (summary.status === 'GRANTED' && method === 'NATIVE') return null
+    if (summary.status !== 'UNPAID' || (existing && !['UNPAID','PREPAY'].includes(existing.status))) fail('套餐已付款或不可支付，请返回收款页查单', 409)
+    if (!summary.methods.includes(method)) fail('当前套餐未启用该支付方式', 503)
     const config = payments.wechatConfig(true)
-    await payments.closeWechatOrder(current, config)
-    const nextNo = packageOutTradeNo(kind)
-    const updated = store.db.prepare(
-      `UPDATE ${table} SET out_trade_no=?,method=?,openid=?,prepay_id=NULL,status='UNPAID',created_at=? WHERE id=? AND status IN ('UNPAID','PREPAY')`
-    ).run(nextNo, method, openid, new Date().toISOString(), current.id)
-    if (!updated.changes) fail('套餐支付状态已变化，请返回收款页重新进入', 409)
-    store.audit('system', 'SWITCH_PACKAGE_PAYMENT', context.row.order_id, {
-      from: current.method, to: method, order: nextNo
-    })
-    current = select.get(context.row.order_id)
-    if (!current || current.method !== method) fail('套餐支付方式切换失败，请重试', 503)
-    return current
-  })
-}
-
-export async function prepayPackageOfficial(service, token, openid, kind, label) {
-  const context = packageOfficialContext(service, token)
-  const { payments, store } = service
-  const config = payments.wechatConfig(true)
-  // kind is internal only: sms and identity call this helper with constant values.
-  const table = kind === 'sms' ? 'sms_package_payments' : 'identity_package_payments'
-  const select = store.db.prepare(`SELECT * FROM ${table} WHERE package_order_id=?`)
-  await switchPackagePayment(service, token, kind, 'OFFICIAL', openid)
-  const switched = service.context(token)
-  const payment = store.transaction(() => {
-    if (switched.payment) return switched.payment
-    const number = packageOutTradeNo(kind)
-    store.db.prepare(`INSERT INTO ${table}(id,package_order_id,out_trade_no,method,openid,amount_cents,status,created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(package_order_id) DO NOTHING`)
-      .run(randomUUID(), context.row.order_id, number, 'OFFICIAL', openid, context.row.amount_cents, 'UNPAID', new Date().toISOString())
-    return select.get(switched.row.order_id)
-  })
-  if (payment.method !== 'OFFICIAL') fail('该套餐已有其他支付单，请返回原支付页', 409)
-  if (payment.openid !== openid) fail('请使用首次发起支付的微信账号完成支付', 409)
-  if (payment.status === 'PAID') fail('套餐已付款，请返回收款页查单', 409)
-  if (payment.prepay_id) return payments.jsapiParams(config.officialAppId, payment.prepay_id, config.privateKey)
-  return payments.oncePerPrepay(payment.out_trade_no, async () => {
-    const data = await payments.wechatRequest('POST', '/v3/pay/transactions/jsapi', {
-      appid: config.officialAppId,
+    const table = kind === 'sms' ? 'sms_package_payments' : 'identity_package_payments'
+    let payment = existing
+    if (!payment) {
+      payment = store.db.prepare(`INSERT INTO ${table}(id,package_order_id,out_trade_no,method,openid,amount_cents,status,created_at)
+        VALUES (?,?,?,?,?,?,'UNPAID',?) RETURNING *`).get(randomUUID(), orderId, merchantNumber(kind), method, openid, row.amount_cents, new Date().toISOString())
+    } else if (payment.method !== method || (method === 'OFFICIAL' && payment.openid !== openid)) {
+      payment = await rotateUnpaidPayment(payments, kind, orderId, payment, method, openid, config)
+    }
+    const official = method === 'OFFICIAL'
+    const params = id => official ? payments.jsapiParams(config.officialAppId, id, config.privateKey) : { method, codeUrl: id }
+    if (payment.prepay_id && (official || Date.now() - Date.parse(payment.created_at) < 2 * 3600000)) return params(payment.prepay_id)
+    const data = await payments.wechatRequest('POST', official ? '/v3/pay/transactions/jsapi' : '/v3/pay/transactions/native', {
+      appid: official ? config.officialAppId : (config.appId || config.officialAppId),
       mchid: config.merchantId,
-      description: (label + ' · ' + context.summary.packageName).slice(0, 120),
+      description: (label + ' · ' + summary.packageName).slice(0, 120),
       out_trade_no: payment.out_trade_no,
       notify_url: config.notifyUrl,
       amount: { total: payment.amount_cents, currency: 'CNY' },
-      payer: { openid }
+      ...(official ? { payer: { openid } } : {})
     })
-    if (!data.prepay_id) fail('微信支付未返回预支付编号', 502)
-    const updated = store.db.prepare(`UPDATE ${table} SET prepay_id=?,status='PREPAY' WHERE id=? AND status IN ('UNPAID','PREPAY')`)
-      .run(data.prepay_id, payment.id)
-    if (!updated.changes) fail('套餐已付款，请返回收款页查单', 409)
-    return payments.jsapiParams(config.officialAppId, data.prepay_id, config.privateKey)
+    const id = official ? data.prepay_id : data.code_url
+    if (!id) fail('微信支付未返回预支付凭据', 502)
+    savePrepay(store, kind, orderId, payment, id)
+    return params(id)
   })
 }
 

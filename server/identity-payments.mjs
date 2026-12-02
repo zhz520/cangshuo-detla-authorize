@@ -1,6 +1,6 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { fail } from './store.mjs'
-import { packageMethods, packageOfficialContext, prepayPackageOfficial, renderPackageCheckout, switchPackagePayment, validatePackageNotification } from './package-checkout.mjs'
+import { packageMethods, packageOfficialContext, prepayPackage, renderPackageCheckout, validatePackageNotification } from './package-checkout.mjs'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 
@@ -51,40 +51,11 @@ export class IdentityPackagePaymentService {
     return { summary, row, payment }
   }
 
-  async prepay(token) {
-    const context = this.context(token)
-    if (context.summary.status === 'GRANTED') return null
-    if (context.summary.status === 'PAID') fail('套餐已收款，正在确认发放，请勿再次支付', 409)
-    if (!context.summary.methods.includes('NATIVE')) fail('实名套餐扫码支付未启用', 503)
-    const config = this.payments.wechatConfig(true)
-    await switchPackagePayment(this, token, 'identity', 'NATIVE')
-    const switched = this.context(token)
-    let payment = switched.payment
-    if (!payment) {
-      const outTradeNo = 'IDPKG' + randomUUID().replaceAll('-', '').slice(0, 26)
-      payment = { id: randomUUID(), package_order_id: switched.row.order_id, out_trade_no: outTradeNo, amount_cents: switched.row.amount_cents, method: 'NATIVE', status: 'UNPAID', created_at: new Date().toISOString() }
-      this.store.db.prepare('INSERT INTO identity_package_payments(id,package_order_id,out_trade_no,method,amount_cents,status,created_at) VALUES (?,?,?,?,?,?,?)')
-        .run(payment.id, payment.package_order_id, payment.out_trade_no, 'NATIVE', payment.amount_cents, 'UNPAID', payment.created_at)
-    }
-    if (payment.method !== 'NATIVE') fail('该实名套餐订单已选择其他支付方式', 409)
-    if (payment.prepay_id && Date.now() - Date.parse(payment.created_at) < 2 * 3600000) return { method: 'NATIVE', codeUrl: payment.prepay_id }
-    const data = await this.payments.wechatRequest('POST', '/v3/pay/transactions/native', {
-      appid: config.appId || config.officialAppId,
-      mchid: config.merchantId,
-      description: ('实名核验套餐 · ' + switched.summary.packageName).slice(0, 120),
-      out_trade_no: payment.out_trade_no,
-      notify_url: config.notifyUrl,
-      amount: { total: payment.amount_cents, currency: 'CNY' }
-    })
-    if (!data.code_url) fail('微信支付未返回二维码地址', 502)
-    const updated = this.store.db.prepare("UPDATE identity_package_payments SET prepay_id=?,status='PREPAY' WHERE id=? AND status IN ('UNPAID','PREPAY')").run(data.code_url, payment.id)
-    if (!updated.changes) return null
-    return { method: 'NATIVE', codeUrl: data.code_url }
-  }
+  prepay(token) { return prepayPackage(this, token, 'identity', '实名核验套餐', 'NATIVE') }
 
   officialContext(token) { return packageOfficialContext(this, token) }
 
-  prepayOfficial(token, openid) { return prepayPackageOfficial(this, token, openid, 'identity', '实名核验套餐') }
+  prepayOfficial(token, openid) { return prepayPackage(this, token, 'identity', '实名核验套餐', 'OFFICIAL', openid) }
 
   page(token, request, baseUrl) { return renderPackageCheckout(this, token, request, baseUrl, 'identity') }
 

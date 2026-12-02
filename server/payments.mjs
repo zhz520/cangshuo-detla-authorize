@@ -4,6 +4,7 @@ import { readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import QRCode from 'qrcode'
 import { compareVersions, fail, identifier, text } from './store.mjs'
+import { rotateUnpaidPayment, savePrepay, validateOfficialNotification } from './payment-attempt.mjs'
 import { checkoutPath, officialCheckoutScene } from './checkout-scene.mjs'
 
 const API_BASE = 'https://api.mch.weixin.qq.com'
@@ -29,10 +30,13 @@ export class PaymentService {
   }
 
   async oncePerPrepay(number, create) {
-    if (this.pendingPrepays.has(number)) return this.pendingPrepays.get(number)
-    const pending = Promise.resolve().then(create)
+    // Queue the work, not its result: different OAuth payers must never share JSAPI parameters.
+    const previous = this.pendingPrepays.get(number) || Promise.resolve()
+    const pending = previous.catch(() => {}).then(create)
     this.pendingPrepays.set(number, pending)
-    try { return await pending } finally { this.pendingPrepays.delete(number) }
+    try { return await pending } finally {
+      if (this.pendingPrepays.get(number) === pending) this.pendingPrepays.delete(number)
+    }
   }
 
   async createCheckout(body, baseUrl) {
@@ -76,11 +80,11 @@ export class PaymentService {
     return { checkout, methods, orderId: order.id }
   }
 
-  summary(token) {
+  summary(token, { reconcile = true } = {}) {
     const row = this.store.checkoutSession(hash(this.validateToken(token)))
     if (!row) fail('支付链接不存在或已失效', 404)
     if (row.expires_at <= Date.now()) fail('支付链接已过期，请返回客户端重新发起购买', 410)
-    if (row.order_status === 'PAID' && !row.granted_at) this.fulfill(row.order_id)
+    if (reconcile && row.order_status === 'PAID' && !row.granted_at) this.fulfill(row.order_id)
     let paymentReady=false
     try { this.wechatConfig(true); paymentReady=true } catch {}
     const selected = JSON.parse(row.payment_methods || '[]')
@@ -165,22 +169,23 @@ export class PaymentService {
   }
 
   async prepayOfficial(token, openid) {
-    const context = this.paymentContext(token, 'OFFICIAL')
-    if (context.payment?.status === 'PAID' || context.summary.status !== 'UNPAID') fail('订单已付款，请返回收款页查单', 409)
-    const config = this.wechatConfig(true)
-    const payment = this.store.onlinePayment(context.row.order_id, 'OFFICIAL', context.row.amount_cents, openid)
-    if (payment.method !== 'OFFICIAL') fail('该订单已选择其他支付方式，请返回后重新下单', 409)
-    if (payment.openid !== openid) fail('请使用首次发起支付的微信账号完成支付', 409)
-    if (payment.prepay_id) return this.jsapiParams(config.officialAppId, payment.prepay_id, config.privateKey)
-    return this.oncePerPrepay(payment.out_trade_no, async () => {
+    const orderId = this.paymentContext(token, 'OFFICIAL').row.order_id
+    return this.oncePerPrepay('online:' + orderId, async () => {
+      const context = this.paymentContext(token, 'OFFICIAL')
+      if (context.summary.status !== 'UNPAID') fail('已付款，请返回收款页查单', 409)
+      const config = this.wechatConfig(true)
+      let payment = this.store.onlinePayment(orderId, 'OFFICIAL', context.row.amount_cents, openid)
+      if (payment.status !== 'PENDING') fail('已付款或不可支付，请返回收款页查单', 409)
+      if (payment.method !== 'OFFICIAL') fail('该订单已选择其他支付方式，请返回后重新下单', 409)
+      if (payment.openid !== openid) payment = await rotateUnpaidPayment(this, 'online', orderId, payment, 'OFFICIAL', openid, config)
+      if (payment.prepay_id) return this.jsapiParams(config.officialAppId, payment.prepay_id, config.privateKey)
       const data = await this.wechatRequest('POST', '/v3/pay/transactions/jsapi', {
         appid: config.officialAppId, mchid: config.merchantId, description: this.description(context.row),
         out_trade_no: payment.out_trade_no, notify_url: config.notifyUrl,
         amount: { total: context.row.amount_cents, currency: 'CNY' }, payer: { openid }
       })
       if (!data.prepay_id) fail('微信支付未返回预支付编号', 502)
-      const updated = this.store.db.prepare("UPDATE online_payments SET prepay_id=? WHERE id=? AND status='PENDING'").run(data.prepay_id, payment.id)
-      if (!updated.changes) fail('订单已付款，请返回收款页查单', 409)
+      savePrepay(this.store, 'online', orderId, payment, data.prepay_id)
       return this.jsapiParams(config.officialAppId, data.prepay_id, config.privateKey)
     })
   }
@@ -244,13 +249,15 @@ export class PaymentService {
     }
     const payment = this.store.db.prepare('SELECT p.*,o.amount_cents AS order_amount,m.name FROM online_payments p JOIN orders o ON o.id=p.order_id JOIN modules m ON m.id=o.module_id WHERE p.out_trade_no=?').get(transaction.out_trade_no)
     if (!payment) fail('微信支付通知对应的订单不存在', 404)
-    if (payment.status === 'PAID' && payment.transaction_id === transaction.transaction_id) {
+    if (payment.method === 'OFFICIAL') validateOfficialNotification(transaction, payment, config)
+    else if (transaction.mchid !== config.merchantId || !([config.officialAppId, config.appId].filter(Boolean).includes(transaction.appid))) fail('微信支付通知商户或 AppID 不匹配', 409)
+    if (transaction.amount?.total !== payment.amount_cents || payment.amount_cents !== payment.order_amount || (transaction.amount?.currency && transaction.amount.currency !== 'CNY')) fail('微信支付通知金额不匹配', 409)
+    if (!transaction.transaction_id || transaction.transaction_id.length > 128) fail('微信支付交易号无效', 409)
+    if (payment.status === 'PAID') {
+      if (payment.transaction_id !== transaction.transaction_id) fail('微信支付交易号冲突', 409)
       this.fulfill(payment.order_id)
       return { paid: true, orderId: payment.order_id, idempotent: true }
     }
-    if (transaction.mchid !== config.merchantId || !([config.officialAppId, config.appId].filter(Boolean).includes(transaction.appid))) fail('微信支付通知商户或 AppID 不匹配', 409)
-    if (transaction.amount?.total !== payment.amount_cents || (transaction.amount?.currency && transaction.amount.currency !== 'CNY')) fail('微信支付通知金额不匹配', 409)
-    if (!transaction.transaction_id || transaction.transaction_id.length > 128) fail('微信支付交易号无效', 409)
     const confirmed = this.store.confirmOnlinePayment(transaction.out_trade_no, transaction.transaction_id)
     this.fulfill(confirmed.id)
     return { paid: true, orderId: confirmed.id }
@@ -266,8 +273,10 @@ export class PaymentService {
   }
 
   paymentContext(token, method) {
-    const summary = this.summary(token)
+    const summary = this.summary(token, { reconcile: method !== 'OFFICIAL' })
+    if (['PAID','GRANTED'].includes(summary.status) && method === 'OFFICIAL') fail('已付款，请返回收款页查单', 409)
     if (!summary.methods.includes(method)) fail('当前订单未启用该支付方式', 400)
+    if (summary.status === 'GRANTED') fail('已付款，请返回收款页查单', 409)
     if (!['UNPAID','PAID'].includes(summary.status)) fail('当前订单状态不能支付', 409)
     const row = this.store.checkoutSession(hash(this.validateToken(token)))
     const payment = this.store.db.prepare('SELECT * FROM online_payments WHERE order_id=?').get(row.order_id)
@@ -290,19 +299,25 @@ export class PaymentService {
 
   /**
    * Close an unpaid WeChat order before changing payment channel.
-   * A missing or already-closed remote order is safe to replace; a paid order is not.
+   * Only a confirmed close is safe; an absent local prepay ID is not proof.
    */
   async closeWechatOrder(payment, config) {
-    if (!payment?.prepay_id) return { closed: false, reason: 'NO_PREPAY' }
+    // A lost JSAPI response may leave an open remote order even with a NULL local prepay_id.
     const requestPath = `/v3/pay/transactions/out-trade-no/${encodeURIComponent(payment.out_trade_no)}/close`
     const signed = await this.signedWechatFetch(config, 'POST', requestPath, { mchid: config.merchantId })
-    if (signed.response.ok) return { closed: true }
+    if (signed.response.status === 204) {
+      await this.verifyWechatSignature(signed.headers, signed.text, config)
+      return
+    }
     let result = {}
     try { result = JSON.parse(signed.text || '{}') } catch {}
     const code = String(result.code || '')
-    if (['ORDER_NOT_EXIST', 'ORDER_CLOSED'].includes(code)) return { closed: false, reason: code }
-    if (code === 'ORDERPAID' || code === 'ORDER_PAID') fail('原支付单已经付款，请返回后台核对到账状态', 409)
-    fail(`原支付通道关单失败：${result.message || code || signed.response.status}`, 502)
+    if (!signed.response.ok && ['ORDER_CLOSED', 'ORDERCLOSED'].includes(code)) {
+      await this.verifyWechatSignature(signed.headers, signed.text, config)
+      return
+    }
+    if (code === 'ORDERPAID' || code === 'ORDER_PAID') fail('原支付单已付款，请返回收款页查单', 409)
+    fail('原支付单未确认关闭，请返回收款页稍后重试', 502)
   }
 
   async signedWechatFetch(config, method, requestPath, body) {
@@ -310,7 +325,7 @@ export class PaymentService {
     const message = `${method}\n${requestPath}\n${timestamp}\n${nonce}\n${bodyText}\n`
     const signature = sign('RSA-SHA256', Buffer.from(message), config.privateKey).toString('base64')
     const authorization = `WECHATPAY2-SHA256-RSA2048 mchid="${config.merchantId}",nonce_str="${nonce}",signature="${signature}",timestamp="${timestamp}",serial_no="${config.merchantSerialNo}"`
-    const response = await this.fetcher(API_BASE + requestPath, { method, headers: { authorization, accept: 'application/json', 'accept-language': 'zh-CN', 'content-type': 'application/json', 'user-agent': 'cangshuo-authority/1.0' }, body: bodyText || undefined })
+    const response = await this.fetcher(API_BASE + requestPath, { method, signal: AbortSignal.timeout(15000), headers: { authorization, accept: 'application/json', 'accept-language': 'zh-CN', 'content-type': 'application/json', 'user-agent': 'cangshuo-authority/1.0' }, body: bodyText || undefined })
     const responseText = await response.text()
     return { response, text: responseText, headers: Object.fromEntries(response.headers.entries()) }
   }
