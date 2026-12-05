@@ -9,6 +9,7 @@ import { navigationItems } from '../src/navigation.js'
 
 const { privateKey } = generateKeyPairSync('ed25519', {privateKeyEncoding:{type:'pkcs8',format:'pem'}})
 const store = new AuthorityStore({database:':memory:', privateKey, ownerUsername:'operator', ownerPassword:'Motion-test-only-2026'})
+store.createCustomer({id:'motion-fixture',name:'动效夹具'},'test')
 // Present already-complete synthetic orders; do not create, prepay or notify.
 const payments=new PaymentService(store,{fetcher:()=>{throw new Error('unexpected provider request')}})
 const server = createAuthorityServer(store,{payments,staticDirectory:path.resolve(process.env.E2E_DIST || 'dist')})
@@ -68,6 +69,38 @@ try {
   assert.equal(reads,initialReads)
   const visit=async name=>page.getByRole('navigation').getByRole('button',{name,exact:true}).click()
   await visit('客户管理')
+  // Observe actual CSS animations on the production bundle, not transient Vue class names.
+  await page.evaluate(() => {
+    window.modalEvents = []
+    document.addEventListener('animationstart', event => {
+      if (event.target.matches('.el-dialog, .el-message-box')) {
+        window.modalEvents.push([event.target.classList.contains('el-dialog') ? 'dialog' : 'confirm', event.animationName])
+      }
+    })
+  })
+  for (const [width, height, preference] of [[1440,960,'no-preference'],[390,600,'no-preference'],[390,600,'reduce']]) {
+    await page.setViewportSize({width,height})
+    await page.emulateMedia({reducedMotion:preference})
+    for (const [kind, trigger, title] of [['dialog','新增客户','新增客户'],['confirm','删除','删除客户']]) {
+      await page.evaluate(() => { window.modalEvents.length = 0 })
+      await page.getByRole('button',{name:trigger,exact:true}).first().click()
+      const modal = page.getByRole('dialog',{name:title,exact:true})
+      await expect(modal).toBeVisible()
+      const panel = page.locator(kind === 'dialog' ? '.el-dialog:visible' : '.el-message-box:visible')
+      const overlay = panel.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " el-overlay ")]')
+      await expect(overlay).toHaveCSS('backdrop-filter',preference === 'reduce' ? 'none' : 'blur(4px)')
+      if (preference !== 'reduce') await expect.poll(() => page.evaluate(() => window.modalEvents)).toContainEqual([kind,'authority-modal-in'])
+      await panel.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished.catch(()=>{}))) })
+      const box = await panel.boundingBox()
+      assert.ok(Math.abs(box.x + box.width/2 - width/2) <= 2 && Math.abs(box.y + box.height/2 - height/2) <= 2, JSON.stringify({kind,width,height,box}))
+      await modal.getByRole('button',{name:'取消',exact:true}).click()
+      await expect(modal).toBeHidden()
+      const events = await page.evaluate(() => window.modalEvents)
+      assert.deepEqual(events, preference === 'reduce' ? [] : [[kind,'authority-modal-in'],[kind,'authority-modal-out']])
+    }
+  }
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await page.setViewportSize({width:1440,height:960})
   const search=viewport.getByRole('textbox',{name:'搜索当前列表'})
   await search.fill('no-match-motion')
   await page.setViewportSize({width:1440,height:380})

@@ -13,6 +13,24 @@ test('global dialog and drawer wrappers are portaled outside animated page conte
   assert.doesNotMatch(read('style.css'), /to\s*\{\s*opacity:\s*1;\s*transform:\s*translateY\(0\);\s*\}/)
 })
 
+test('modal spring samples track the five reference unit-mass step responses', () => {
+  const css = read('styles/redesign.css')
+  for (const [name, response, damping] of [
+    ['present', .52, .68], ['depth', .6, 1], ['dismiss', .42, 1],
+    ['settle', .42, .78], ['press', .16, .85]
+  ]) {
+    const duration = Number(css.match(new RegExp('--modal-'+name+'-time: (\\d+)ms'))[1]) / 1000
+    const samples = css.match(new RegExp('--modal-'+name+': linear\\(([^)]+)\\)'))[1].split(',').map(Number)
+    const w = 2*Math.PI/response, q = Math.sqrt(1-damping*damping)
+    samples.forEach((value, i) => {
+      const t = duration*i/(samples.length-1)
+      const x = damping === 1 ? 1-(1+w*t)*Math.exp(-w*t)
+        : 1-Math.exp(-damping*w*t)*(Math.cos(q*w*t)+damping/q*Math.sin(q*w*t))
+      assert.ok(Math.abs(x-value)<.001, name+' sample '+i)
+    })
+  }
+})
+
 test('tall overlays fit the viewport, scroll only their body, and keep the footer visible', () => {
   const css = read('styles/redesign.css')
   assert.match(css, /\.el-overlay-dialog\s*\{[\s\S]*?place-items:\s*center;[\s\S]*?padding:\s*var\(--admin-dialog-gap\)\s+16px;/)

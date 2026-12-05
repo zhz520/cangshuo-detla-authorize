@@ -319,6 +319,7 @@ a { color: var(--sx-primary); }
 .el-overlay-dialog {
   --admin-dialog-gap: clamp(12px, 6vh, 48px);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   overflow-y: auto;
   padding: var(--admin-dialog-gap) 16px;
@@ -346,6 +347,67 @@ a { color: var(--sx-primary); }
 .el-dialog__footer { padding: 14px 24px 20px; }
 .el-overlay { background-color: rgba(16,24,40,.34); backdrop-filter: blur(1px); }
 .el-message-box { width: min(420px, calc(100vw - 32px)); border: 0; border-radius: 14px; padding: 22px; box-shadow: 0 20px 50px rgba(16,24,40,.18); }
+/* Only centered modals: leave drawer springs and poppers in their own coordinate space. */
+.el-overlay:is(.el-modal-dialog, .is-message-box) {
+  /* present: response 0.52s, damping fraction 0.68. */
+  --modal-present-time: 980ms;
+  --modal-present: linear(0, 0.02099, 0.07584, 0.15376, 0.24578, 0.34463, 0.44462, 0.54146, 0.63208, 0.71442, 0.78729, 0.85018, 0.9031, 0.94647, 0.98097, 1.00748, 1.02696, 1.04041, 1.04884, 1.05317, 1.05427, 1.05292, 1.04979, 1.04547, 1.04042, 1.03504, 1.02962, 1.02439, 1.01951, 1.01509, 1.01118, 1.00782, 1.005, 1.0027, 1.00087, 0.99947, 0.99845, 0.99775, 0.99732, 0.9971, 0.99706, 0.99714, 0.99732, 0.99756, 0.99783, 0.99813, 0.99842, 0.9987, 0.99897, 0.9992, 0.99941, 0.99959, 0.99974, 0.99986, 0.99996, 1);
+  /* depth: response 0.6s, damping fraction 1. */
+  --modal-depth-time: 910ms;
+  --modal-depth: linear(0, 0.01543, 0.05464, 0.10909, 0.17244, 0.24008, 0.3087, 0.376, 0.44044, 0.50104, 0.55724, 0.60878, 0.65561, 0.69784, 0.73568, 0.7694, 0.7993, 0.82571, 0.84895, 0.86932, 0.88714, 0.90269, 0.91621, 0.92795, 0.93812, 0.94692, 0.95451, 0.96106, 0.9667, 0.97155, 0.97571, 0.97928, 0.98234, 0.98496, 0.98719, 0.98911, 0.99074, 0.99213, 0.99332, 0.99433, 0.99519, 0.99592, 0.99654, 0.99707, 0.99752, 0.9979, 0.99823, 0.9985, 0.99873, 0.99893, 0.99909, 1);
+  /* dismiss: response 0.42s, damping fraction 1. */
+  --modal-dismiss-time: 640ms;
+  --modal-dismiss: linear(0, 0.02968, 0.10003, 0.19044, 0.2877, 0.38369, 0.47369, 0.55526, 0.62744, 0.69016, 0.74391, 0.78945, 0.82768, 0.85954, 0.88592, 0.90764, 0.92543, 0.93995, 0.95176, 0.96133, 0.96905, 0.97528, 0.98029, 0.98431, 0.98752, 0.99009, 0.99214, 0.99377, 0.99507, 0.9961, 0.99692, 0.99757, 0.99809, 0.99849, 0.99881, 0.99907, 1);
+  /* settle: response 0.42s, damping fraction 0.78. */
+  --modal-settle-time: 690ms;
+  --modal-settle: linear(0, 0.03049, 0.10599, 0.20696, 0.31902, 0.43203, 0.53923, 0.63645, 0.72153, 0.79372, 0.85326, 0.90103, 0.93829, 0.96647, 0.98703, 1.00137, 1.01078, 1.0164, 1.01918, 1.01992, 1.01928, 1.01775, 1.01573, 1.01349, 1.01124, 1.00911, 1.00718, 1.0055, 1.00407, 1.00289, 1.00194, 1.00121, 1.00065, 1.00025, 0.99997, 0.99978, 0.99967, 0.99962, 0.9996, 1);
+  /* press: response 0.16s, damping fraction 0.85. */
+  --modal-press-time: 240ms;
+  --modal-press: linear(0, 0.15468, 0.42378, 0.65933, 0.82293, 0.92107, 0.97285, 0.9964, 1.00483, 1.00626, 1.00509, 1.00339, 1.00197, 1.001, 1);
+  backdrop-filter: blur(4px);
+}
+.is-message-box .el-overlay-message-box { display: grid; place-items: center; grid-template-columns: minmax(0, 1fr); }
+.is-message-box .el-overlay-message-box::after { display: none; }
+.el-modal-dialog .el-overlay-dialog, .is-message-box .el-overlay-message-box {
+  animation: none;
+}
+.el-overlay:is(.el-modal-dialog, .is-message-box):is(.dialog-fade-enter-active, .fade-in-linear-enter-active) {
+  animation: authority-scrim-in var(--modal-depth-time) var(--modal-depth);
+  transition: none;
+}
+.el-overlay:is(.el-modal-dialog, .is-message-box):is(.dialog-fade-leave-active, .fade-in-linear-leave-active) {
+  animation: authority-scrim-out var(--modal-dismiss-time) var(--modal-dismiss);
+  transition: none;
+}
+.el-modal-dialog.dialog-fade-enter-active .el-dialog,
+.is-message-box.fade-in-linear-enter-active .el-message-box {
+  animation: authority-modal-in var(--modal-present-time) var(--modal-present);
+}
+.el-modal-dialog.dialog-fade-leave-active .el-dialog,
+.is-message-box.fade-in-linear-leave-active .el-message-box {
+  animation: authority-modal-out var(--modal-dismiss-time) var(--modal-dismiss);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.el-dialog__footer, .el-message-box__btns) .el-button {
+    transition: scale var(--modal-settle-time) var(--modal-settle);
+  }
+  :is(.el-dialog__footer, .el-message-box__btns) .el-button:active:not(:disabled) {
+    scale: .95;
+    transition: scale var(--modal-press-time) var(--modal-press);
+  }
+}
+@keyframes authority-scrim-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes authority-scrim-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes authority-modal-in { from { transform: scale(.92); } to { transform: none; } }
+@keyframes authority-modal-out { from { transform: none; } to { transform: scale(.96); } }
+@media (prefers-reduced-motion: reduce) {
+  .el-overlay:is(.el-modal-dialog, .is-message-box) {
+    backdrop-filter: none;
+    animation: none !important;
+    transition: none !important;
+  }
+  .el-modal-dialog .el-dialog, .is-message-box .el-message-box { animation: none !important; }
+}
 .el-message-box__title { font-size: 17px; font-weight: 700; }
 .el-message-box__content { padding-top: 12px; color: var(--sx-muted); font-size: 13px; line-height: 1.7; }
 .el-message-box__btns { padding-top: 18px; }
