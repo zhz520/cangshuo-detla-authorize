@@ -27,6 +27,8 @@
 5. `D:\codeStudy\code\cangshuo-detla\docs\OPERATIONS.md`：共享组计划、执行器和生产发布边界。
 6. 目标功能的 `server/*.mjs`、`src/*`、`test/*` 和实际数据库迁移。
 
+本仓库独立发布的已验收部署身份和回退版本记入 [CURRENT_STATE](docs/CURRENT_STATE.md)，本次变更与证据范围记入 [CHANGELOG](docs/CHANGELOG.md)，维护窗口及独立切换规则见 [OPERATIONS](docs/OPERATIONS.md)。生态主线记录与本仓库有时间差时，先按验收收据核对，不据旧文档重复部署。
+
 ## 边界
 
 - 授权中心是控制面，不承载客户业务流量。
