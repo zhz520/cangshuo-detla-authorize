@@ -6,6 +6,7 @@ import { isIP } from 'node:net'
 import path from 'node:path'
 import { fail, identifier, integer, text, timestamp, compareVersions } from './store.mjs'
 import { ensureIdentityPackagePaymentOpenid } from './migrations/identity-package-payment-openid.mjs'
+import { ensureSmsRecordsIndex } from './migrations/sms-records-index.mjs'
 import { ensureWechatTemplateLibrary } from './migrations/wechat-template-library.mjs'
 import { defaultWechatTemplateRows, wechatRoleApplies } from './wechat-template-defaults.mjs'
 import { WechatInstanceTemplates } from './wechat-instance-templates.mjs'
@@ -142,6 +143,7 @@ export class Management {
       if (!this.db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
     }
     this.db.prepare("UPDATE identity_provider_settings SET tencent_secret_id=secret_id,tencent_secret_key_cipher=secret_key_cipher,tencent_region=region WHERE provider='TENCENT_FACEID' AND tencent_secret_id='' AND secret_id<>''").run()
+    ensureSmsRecordsIndex(this.db)
     ensureWechatTemplateLibrary(this.db)
     this.wechatInstanceTemplates = new WechatInstanceTemplates(this.db)
     this.wechatInstanceTemplates.ensureSchema()

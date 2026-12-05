@@ -8,7 +8,8 @@ test('global dialog and drawer wrappers are portaled outside animated page conte
   const ui = read('authority-ui.js')
   assert.match(ui, /appendToBody:\s*attrs\.appendToBody\s*\?\?\s*true/)
   assert.match(ui, /const Dialog\s*=\s*appendOverlayToBody\(ElDialog, 'ElDialog'\)/)
-  assert.match(ui, /const Drawer\s*=\s*appendOverlayToBody\(ElDrawer, 'ElDrawer'\)/)
+  assert.match(ui, /import Drawer from '.\/SnapDrawer.vue'/)
+  assert.match(read('SnapDrawer.vue'), /:append-to-body="true"/)
   assert.doesNotMatch(read('style.css'), /to\s*\{\s*opacity:\s*1;\s*transform:\s*translateY\(0\);\s*\}/)
 })
 

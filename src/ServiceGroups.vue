@@ -74,6 +74,8 @@
 </template>
 
 <script setup>
+import ElDatePicker from 'element-plus/es/components/date-picker/index.mjs'
+import 'element-plus/es/components/date-picker/style/css.mjs'
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 

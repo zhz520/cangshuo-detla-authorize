@@ -11,7 +11,7 @@ const { privateKey } = generateKeyPairSync('ed25519', {privateKeyEncoding:{type:
 const store = new AuthorityStore({database:':memory:', privateKey, ownerUsername:'operator', ownerPassword:'Motion-test-only-2026'})
 // Present already-complete synthetic orders; do not create, prepay or notify.
 const payments=new PaymentService(store,{fetcher:()=>{throw new Error('unexpected provider request')}})
-const server = createAuthorityServer(store,{payments,staticDirectory:path.resolve('dist')})
+const server = createAuthorityServer(store,{payments,staticDirectory:path.resolve(process.env.E2E_DIST || 'dist')})
 for(const service of [payments.smsPackagePayments,payments.identityPackagePayments]){
   service.context=token=>({payment:null,summary:{status:'GRANTED',creditCents:token[0]==='b'?100:0,amountCents:100,messageCount:1,verificationCount:1,packageName:'测试',customerName:'夹具',projectName:'测试'}})
 }
@@ -33,6 +33,7 @@ try {
     }
     return route.continue()
   })
+  page.setDefaultTimeout(12000)
   page.on('pageerror',error=>issues.push(error.message))
   await page.addInitScript(()=>{
     const animate=Element.prototype.animate
@@ -96,6 +97,70 @@ try {
   assert.equal(await viewport.locator('.page-loading').evaluate(el=>getComputedStyle(el,'::before').animationName),'none')
   release();await expect(viewport.locator('.stats')).toBeVisible()
   assert.deepEqual(await entries(),[])
+  // Failed boot chunks retain an actionable document without reloading in a loop.
+  for (const [path, chunk, status] of [
+    ['/#sms','authority-ui','运营中心加载失败'],
+    ['/chat/demo','support-ui','客服页面加载失败']
+  ]) {
+    await page.goto('about:blank') // A hash-only navigation would reuse the mounted app.
+    const blocked = '**/assets/'+chunk+'-*.js'
+    let documents=0
+    const countDocument=req=>{if(req.resourceType()==='document' && req.frame()===page.mainFrame())documents++}
+    page.on('request',countDocument)
+    let unblock, attempts=0
+    const held = new Promise(resolve=>{ unblock=resolve })
+    await page.route(blocked, async route => {
+      attempts++
+      await held
+      await route.abort()
+    })
+    await page.goto(base+path,{waitUntil:'commit'})
+    await expect(page.getByRole('status')).toContainText('正在打开')
+    await expect.poll(()=>attempts).toBeGreaterThan(0)
+    unblock()
+    await expect(page.getByRole('alert')).toContainText(status)
+    assert.equal(documents,chunk==='authority-ui'?2:1,'only one automatic document reload across entries')
+    page.off('request',countDocument)
+    await page.unroute(blocked)
+    await page.getByRole('link',{name:'重新加载'}).click()
+    if(chunk==='authority-ui'){
+      await expect(viewport).toHaveAttribute('data-motion-page','sms')
+      await expect(page.getByRole('tab',{name:'模板管理',exact:true})).toBeVisible()
+    }else{
+      await expect(page.locator('.support-app')).toBeVisible()
+      await expect(page.locator('.support-boot')).toHaveCount(0)
+    }
+  }
+  await page.setViewportSize({width:390,height:844})
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await page.goto(base+'/#sms')
+  const tab = name => page.getByRole('tab',{name,exact:true})
+  await tab('模板管理').click()
+  await expect(page.locator('.motion-tabs')).toHaveAttribute('data-tab-direction','forward')
+  await tab('接入配置').click()
+  await expect(page.locator('.motion-tabs')).toHaveAttribute('data-tab-direction','back')
+  const toggle = page.getByRole('button',{name:'打开菜单'})
+  await toggle.click()
+  const sidebar=page.locator('#operator-sidebar')
+  await expect(sidebar.locator('[aria-current=page]')).toBeFocused()
+  await expect(page.locator('.workspace')).toHaveJSProperty('inert',true)
+  await expect.poll(()=>sidebar.evaluate(el=>{
+    const row=el.querySelector('[aria-current=page]').getBoundingClientRect()
+    const marker=el.querySelector('.nav-selection-marker').getBoundingClientRect()
+    return Math.abs(row.y-marker.y)+Math.abs(row.width-marker.width)
+  })).toBeLessThan(2)
+  await expect(sidebar).toHaveCSS('transition-timing-function',/1\.08/)
+  await page.keyboard.press('Escape')
+  await expect(toggle).toBeFocused()
+  await toggle.click()
+  await sidebar.getByRole('button',{name:'客户管理',exact:true}).click()
+  await expect(viewport).toHaveAttribute('data-motion-page','customers')
+  await expect(page.locator('.workspace')).toHaveJSProperty('inert',false)
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await toggle.click()
+  assert.ok(await sidebar.evaluate(el=>parseFloat(getComputedStyle(el).transitionDuration)<.01))
+  await page.keyboard.press('Escape')
   for(const kind of ['sms-package','identity-package']){
     for(const balance of [false,true]){
       await page.goto(base+'/pay/'+kind+'/'+(balance?'b':'a').repeat(43))
@@ -108,5 +173,5 @@ try {
     }
   }
   assert.deepEqual(issues,[])
-  console.log('PASS: '+navigationItems.length+' registered hash menus; stable shell, focus, history, deep link, slow first read, failed refresh/retry, reduced motion on reload; four independent SMS/identity package/balance receipts; local fixture only')
+  console.log('PASS: '+navigationItems.length+' registered hash menus; stable shell, focus, history, deep link, slow first read, failed refresh/retry, reduced motion on reload; two boot failures and operator reload, mobile drawer/marker/tabs and reduced motion; four independent SMS/identity package/balance receipts; local fixture only')
 } finally {await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close()}

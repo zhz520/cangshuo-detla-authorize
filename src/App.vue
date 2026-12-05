@@ -61,7 +61,7 @@
     <AuthorityViewport :page="page" :busy="busy">
         <div class="page-heading"><div><h1 ref="heading" tabindex="-1">{{ title }}</h1><p class="muted">{{ currentPage.description }}</p></div><div class="actions"><el-button :loading="readFeedback && loaded" :disabled="busy" @click="refresh">{{ readFeedback?'加载中':'刷新' }}</el-button><el-button v-if="createActions[page]" type="primary" @click="open(createActions[page])">{{ createLabels[page] }}</el-button><el-button v-if="page==='licenses'" type="primary" @click="showPublicKey">查看验证公钥</el-button></div></div>
         <el-alert v-if="dataError" class="data-error" :title="(loaded?'刷新失败，当前显示上次加载的数据：':'数据加载失败：')+dataError" type="error" :closable="false" show-icon/>
-        <div v-if="busy&&!loaded" class="initial-read"><div v-if="readFeedback" class="page-loading" role="status">正在加载运营数据…</div></div>
+        <ReadRegion v-if="!loaded && !dataError" :pending="busy" :layout="page==='overview'?'overview':'list'" label="正在加载运营数据…"/>
         <template v-if="loaded&&page==='overview'">
           <div class="stats">
             <article v-for="item in stats" :key="item.name" class="stat-card" @click="go(item.target)">
@@ -99,7 +99,7 @@
               <div class="status-layout"><div class="donut-chart" :style="donutStyle"><div class="donut-center"><strong>{{ data.entitlements.length }}</strong><span>总授权</span></div></div><div class="status-legend"><div v-for="item in entitlementDistribution" :key="item.label"><i :style="{background:item.color}"></i><span>{{ item.label }}</span><strong>{{ item.percent }}%</strong></div></div></div>
             </el-card>
             <el-card shadow="never" class="overview-card analysis-card recent-card">
-              <template #header><div class="section-title"><span>最近操作</span><el-button text @click="page='audit'">查看更多 <span class="button-arrow">›</span></el-button></div></template>
+              <template #header><div class="section-title"><span>最近操作</span><el-button text @click="go('audit')">查看更多 <span class="button-arrow">›</span></el-button></div></template>
               <div class="activity-list"><div v-for="row in data.audit.slice(0,4)" :key="row.id" class="activity-row"><span class="activity-icon"><Document /></span><div><strong>{{ actionLabels[row.action] || row.action }}</strong><small>{{ row.actor }} · {{ time(row.created_at) }}</small></div><el-tag size="small" type="info">成功</el-tag></div><el-empty v-if="!data.audit.length" description="暂无操作记录" /></div>
             </el-card>
           </div>
@@ -172,9 +172,7 @@
 import {createApiClient} from './request'
 import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import ListPager from './ListPager.vue'
-import UsageAccounts from './UsageAccounts.vue'
-import SmsServices from './SmsServices.vue'
-import WechatTemplates from './WechatTemplates.vue'
+import ReadRegion from './ReadRegion.vue'
 import { useRecords } from './records'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { User, Monitor, Document, CircleCheck } from '@element-plus/icons-vue'
@@ -192,9 +190,13 @@ function lazyPage(loader){
     errorComponent:{render:()=>h('div',{class:'page-load-error',role:'alert'},['页面资源加载失败，请检查网络。',h('button',{type:'button',onClick:()=>window.location.reload()},'重新加载')])}
   })
 }
+const ElDatePicker=lazyPage(()=>import('./date-picker.js'))
 const Operations=lazyPage(()=>import('./Operations.vue'))
 const ServiceGroups=lazyPage(()=>import('./ServiceGroups.vue'))
-const SupportAdmin=defineAsyncComponent(()=>import('./SupportAdmin.vue'))
+const SupportAdmin=lazyPage(()=>import('./SupportAdmin.vue'))
+const UsageAccounts=lazyPage(()=>import('./UsageAccounts.vue'))
+const SmsServices=lazyPage(()=>import('./SmsServices.vue'))
+const WechatTemplates=lazyPage(()=>import('./WechatTemplates.vue'))
 const WechatOpenPlatform=lazyPage(()=>import('./WechatOpenPlatform.vue'))
 const actionLabels={SAVE_PRODUCT:'保存软件与仓库',UPDATE_CUSTOMER:'更新客户',DELETE_CUSTOMER:'删除客户',CREATE_PROJECT:'新增项目',UPDATE_PROJECT:'更新项目维护',CREATE_MODULE:'登记功能模块',UPDATE_MAIL_SETTINGS:'保存邮箱配置',QUEUE_TEST_MAIL:'测试发信',RETRY_MAIL:'重试邮件',UPDATE_RELEASE_ITEMS:'配置更新内容',CREATE_UPDATE_PLAN:'生成更新计划',REISSUE_MAINTENANCE_LICENSE:'同步维护授权',EXPORT_INSTANCE_IDENTITY:'导出实例接入凭据',CLIENT_VERSION_REPORT:'客户端版本上报',LOGIN:'登录后台',CREATE_CUSTOMER:'登记客户',CREATE_INSTANCE:'登记实例',UPDATE_INSTANCE:'更新授权域名/维护期',CREATE_SERVICE_GROUP:'新增共享服务组',UPDATE_SERVICE_GROUP:'更新共享服务组',CREATE_SHARED_RELEASE_PLAN:'签发共享发布计划',UPDATE_MODULE:'调整模块价格',CREATE_WECHAT_TEMPLATE_SCHEME:'新增公众号模板方案',UPDATE_WECHAT_TEMPLATE_SCHEME:'更新公众号模板方案',DELETE_WECHAT_TEMPLATE_SCHEME:'删除公众号模板方案',CONVERT_WECHAT_TEMPLATE_SCHEME:'转换公众号模板映射',UPDATE_WECHAT_TEMPLATE_SCHEME_STATUS:'调整公众号模板状态',BATCH_WECHAT_TEMPLATE_SCHEMES:'批量操作公众号模板',IMPORT_WECHAT_TEMPLATE_SCHEMES:'导入公众号模板方案',REPLACE_WECHAT_INSTANCE_TEMPLATES:'更新实例专属模板方案',CREATE_ORDER:'创建功能订单',CONFIRM_ONLINE_PAYMENT:'在线支付自动确认',CONFIRM_MANUAL_PAYMENT:'确认人工收款',UPLOAD_PAYMENT_KEY:'上传支付密钥',UPDATE_PLUGIN:'配置客户插件',GRANT_MAINTENANCE_ACCESS:'维护期接入',ISSUE_LICENSE:'签发授权',CREATE_ENTITLEMENT:'新增客户功能',UPDATE_ENTITLEMENT:'编辑客户功能',DELETE_ENTITLEMENT:'删除客户功能',CREATE_RELEASE_DRAFT:'登记版本草稿',PUBLISH_RELEASE_METADATA:'发布版本信息'}
 const createActions={customers:'customer',instances:'instance',entitlements:'entitlement',orders:'order',modules:'newModule',releases:'release'},createLabels={customers:'新增客户',instances:'登记实例',entitlements:'新增客户功能',orders:'创建订单',modules:'新增功能模块',releases:'新增版本'}
@@ -293,13 +295,18 @@ const processSteps=computed(()=>{
   ].map(([title,subtitle],index)=>({title,subtitle,done:done[index],active:index===active&&!done[index]}))
 })
 const {query:search,state:listState,total,rows:records}=useRecords(()=>data[page.value]||[],()=>page.value)
-function go(target){if(!target)return;if(target===page.value){if(menuOpen.value)closeMobileNav();return}page.value=target}
-function startProjectFlow(){if(!data.customers.length){open('customer');return}page.value='projects';operationsCreateRequest.value++}
+function go(target, afterChange){
+  if(!target)return
+  if(target!==page.value)page.value=target
+  else if(menuOpen.value)closeMobileNav()
+  afterChange?.()
+}
+function startProjectFlow(){if(!data.customers.length){open('customer');return}go('projects',()=>operationsCreateRequest.value++)}
 function closeHeaderPanels(){searchOpen.value=false;notificationsOpen.value=false;accountOpen.value=false}
 function openHeaderPanel(panel){searchOpen.value=panel==='search';notificationsOpen.value=panel==='notifications';accountOpen.value=panel==='account'}
 function activateGlobalSearch(){openHeaderPanel('search');nextTick(()=>globalSearchInput.value?.focus())}
 function toggleHeaderPanel(panel){if(panel==='notifications'){const next=!notificationsOpen.value;closeHeaderPanels();notificationsOpen.value=next}else{const next=!accountOpen.value;closeHeaderPanels();accountOpen.value=next}}
-function selectSearchResult(result){page.value=result.target;globalQuery.value='';closeHeaderPanels()}
+function selectSearchResult(result){go(result.target);globalQuery.value='';closeHeaderPanels()}
 function selectFirstSearchResult(){if(searchResults.value[0])selectSearchResult(searchResults.value[0])}
 function money(cents){return '¥'+(Number(cents)/100).toFixed(2)}
 function productName(id){return data.products.find(item=>item.id===id)?.name||id||'—'}
@@ -354,7 +361,7 @@ async function copyDelivery(){try{await navigator.clipboard.writeText(deliveryTe
 function downloadDelivery(){const url=URL.createObjectURL(new Blob([deliveryText.value],{type:'text/plain;charset=utf-8'}));const anchor=document.createElement('a');anchor.href=url;anchor.download=deliveryName.value;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 async function publish(release){try{await ElMessageBox.confirm('请确认 GitHub Release 与说明已经核对。此操作发布版本信息，不执行客户服务器更新。','发布版本信息',{type:'info'});await api(`/releases/${encodeURIComponent(release.version)}/publish`,{method:'POST',body:{productId:release.product_id}});await refreshAfterWrite();ElMessage.success('版本信息已发布')}catch(error){if(error?.message)ElMessage.error(error.message)}}
 async function connect(){bootError.value='';try{const session=await api('/session');if(session.authenticated){loggedIn.value=true;username.value=session.username;csrf.value=session.csrf;ready.value=true;await refresh()}ready.value=true}catch(error){bootError.value='运营服务连接失败：'+error.message}}
-function readPage(){page.value=pageFromHash(window.location.hash)}
+function readPage(){const target=pageFromHash(window.location.hash);if(target!==page.value)go(target)}
 function selectedNavButton(){return document.querySelector('#operator-sidebar button[aria-current="page"]')}
 async function openMobileNav(){
   if(!mobileNav.value||menuOpen.value)return
@@ -410,7 +417,7 @@ watch(menuOpen,value=>document.body.classList.toggle('authority-nav-open',value)
 watch(()=>ready.value&&loggedIn.value,active=>{
   if(active&&!mobileNav.value)selectedNavButton()?.scrollIntoView({block:'nearest',inline:'nearest'})
 },{flush:'post'})
-watch(loggedIn,value=>{if(!value){dialog.value=false;deliveryVisible.value=false;positions.clear();focusTargets.clear()}})
+watch(loggedIn,value=>{if(!value){dialog.value=false;deliveryVisible.value=false;positions.clear();focusTargets.clear()}},{flush:'sync'})
 onMounted(()=>{
   originalScrollRestoration=window.history.scrollRestoration
   window.history.scrollRestoration="manual"

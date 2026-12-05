@@ -2,7 +2,7 @@
   <section class="workspace-panel open-platform">
     <header class="workspace-panel-head">
       <div class="workspace-panel-title"><h2>第三方平台接入</h2></div>
-      <el-tag :type="status.ready ? 'success' : status.enabled ? 'warning' : 'info'">
+      <el-tag v-if="loaded" :type="status.ready ? 'success' : status.enabled ? 'warning' : 'info'">
         {{ !status.enabled ? '未启用' : status.ready ? '可扫码授权' : '尚未就绪' }}
       </el-tag>
     </header>

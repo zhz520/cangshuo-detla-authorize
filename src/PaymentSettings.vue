@@ -96,6 +96,8 @@
 </template>
 
 <script setup>
+import ElUpload from 'element-plus/es/components/upload/index.mjs'
+import 'element-plus/es/components/upload/style/css.mjs'
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABELS, PAYMENT_METHOD_DESCRIPTIONS, visibleConfigFields } from './payment-methods'

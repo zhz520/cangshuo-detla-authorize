@@ -133,7 +133,7 @@
   </el-dialog>
 
   <el-drawer v-model="detailVisible" :title="(current?.instance_name || '') + ' · 核验流水'" size="min(92vw, 760px)">
-    <el-tabs v-model="detailTab">
+    <el-tabs v-model="detailTab" v-tab-motion="detailTab" class="motion-tabs">
       <el-tab-pane label="核验请求" name="requests"><el-table :data="requests" stripe><el-table-column prop="status" label="状态" width="105"/><el-table-column prop="billing_mode" label="计费" width="100"/><el-table-column label="单价" width="100"><template #default="{row}">{{ money(row.price_cents) }}</template></el-table-column><el-table-column label="结果" min-width="120"><template #default="{row}">{{ resultLabel(row.result) }}</template></el-table-column><el-table-column prop="provider_request_id" label="供应商请求号" min-width="180" show-overflow-tooltip/><el-table-column label="时间" min-width="170"><template #default="{row}">{{ time(row.created_at) }}</template></el-table-column><el-table-column label="操作" width="100" fixed="right"><template #default="{row}"><el-button v-if="row.status === 'RESERVED'" link type="warning" @click="releaseOne(row)">释放</el-button><span v-else class="muted">—</span></template></el-table-column></el-table></el-tab-pane>
       <el-tab-pane label="资金流水" name="ledger"><el-table :data="ledger" stripe><el-table-column prop="type" label="类型" width="110"/><el-table-column label="金额" width="110"><template #default="{row}">{{ money(row.amount_cents) }}</template></el-table-column><el-table-column label="余额" width="110"><template #default="{row}">{{ money(row.balance_after) }}</template></el-table-column><el-table-column prop="reference" label="引用" min-width="170"/><el-table-column label="时间" min-width="170"><template #default="{row}">{{ time(row.created_at) }}</template></el-table-column></el-table></el-tab-pane>
     </el-tabs>
@@ -141,6 +141,10 @@
 </template>
 
 <script setup>
+import ElCol from 'element-plus/es/components/col/index.mjs'
+import 'element-plus/es/components/col/style/css.mjs'
+import ElRow from 'element-plus/es/components/row/index.mjs'
+import 'element-plus/es/components/row/style/css.mjs'
 import ReadRegion from './ReadRegion.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'

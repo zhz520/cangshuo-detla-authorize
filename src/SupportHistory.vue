@@ -1,4 +1,5 @@
 <script setup>
+import ReadRegion from './ReadRegion.vue'
 import { nextTick, onMounted, ref } from 'vue'
 
 const props=defineProps({api:{type:Function,required:true}})
@@ -7,6 +8,7 @@ const rows=ref([]), cursor=ref(null), back=ref([]), more=ref(false), loading=ref
 const dialog=ref(false), current=ref(null), records=ref([]), older=ref(false), detailBusy=ref(false), detailError=ref(''), transcript=ref(null)
 const states={CLOSED:'已结束',OPEN:'进行中',ALL:'全部'}
 const format=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—'
+const invalidQuery=ref(false), loaded=ref(false), sitesLoaded=ref(false)
 let revision=0, detailRevision=0
 
 function pathFor(site,id){
@@ -16,28 +18,31 @@ async function load(){
   const key=++revision
   loading.value=true;error.value=''
   try{
-    if(!slug.value){rows.value=[];more.value=false;return}
+    if(!sitesLoaded.value){
+      const result=await props.api('/support-admin/sites')
+      if(key!==revision)return
+      sites.value=result.sites;slug.value=sites.value[0]?.slug||'';sitesLoaded.value=true
+    }
+    if(!slug.value){loaded.value=true;rows.value=[];more.value=false;return}
     const args=new URLSearchParams({status:state.value})
     if(applied.value)args.set('id',applied.value)
     if(cursor.value)args.set('before',cursor.value)
     const result=await props.api(pathFor(slug.value)+'?'+args)
-    if(key===revision){rows.value=result.conversations;more.value=result.hasMore}
+    if(key===revision){loaded.value=true;rows.value=result.conversations;more.value=result.hasMore}
   }catch(err){if(key===revision)error.value=err.message}
   finally{if(key===revision)loading.value=false}
 }
-onMounted(async()=>{
-  loading.value=true
-  try{
-    sites.value=(await props.api('/support-admin/sites')).sites
-    slug.value=sites.value[0]?.slug||''
-    await load()
-  }catch(err){error.value=err.message;loading.value=false}
-})
+onMounted(load)
+function changeSite(){
+  rows.value=[];loaded.value=false;clearDetail();dialog.value=false
+  filter()
+}
 function filter(){
+  invalidQuery.value=false
   const term=query.value.trim()
-  if(term&&!/^[1-9]\d{0,14}$/.test(term)){revision++;loading.value=false;rows.value=[];cursor.value=null;back.value=[];more.value=false;error.value='请输入有效的会话编号';return}
+  if(term&&!/^[1-9]\d{0,14}$/.test(term)){invalidQuery.value=true;revision++;loading.value=false;rows.value=[];cursor.value=null;back.value=[];more.value=false;error.value='请输入有效的会话编号';return}
   applied.value=term
-  cursor.value=null;back.value=[];rows.value=[];more.value=false;void load()
+  cursor.value=null;back.value=[];more.value=false;void load()
 }
 function move(forward){
   if(loading.value)return
@@ -81,7 +86,7 @@ function fileUrl(id){return '/api'+pathFor(current.value.slug,current.value.id)+
 <template>
   <section class="conversation-history">
     <div class="history-tools">
-      <el-select v-model="slug" aria-label="筛选客服站点" placeholder="选择站点" :disabled="!sites.length" @change="filter">
+      <el-select v-model="slug" aria-label="筛选客服站点" placeholder="选择站点" :disabled="!sites.length" @change="changeSite">
         <el-option v-for="site in sites" :key="site.slug" :label="site.title+' · '+site.slug" :value="site.slug"/>
       </el-select>
       <el-select v-model="state" aria-label="会话状态" @change="filter">
@@ -92,9 +97,10 @@ function fileUrl(id){return '/api'+pathFor(current.value.slug,current.value.id)+
         <el-button native-type="submit" :loading="loading">查询</el-button>
       </form>
     </div>
-    <el-alert v-if="error" type="error" :title="error" :closable="false"/>
+    <el-alert v-if="invalidQuery" :title="error" type="error" :closable="false"/>
+    <ReadRegion v-else :pending="loading" :loaded="loaded" :error="error" @retry="load"/>
     <p v-if="!sites.length&&!loading&&!error" class="muted">尚无客服站点。</p>
-    <el-table v-else :data="rows" row-key="id" :empty-text="loading?'正在读取会话…':'没有符合条件的会话'">
+    <el-table v-else-if="loaded" :data="rows" row-key="id" :empty-text="loading?'正在读取会话…':'没有符合条件的会话'">
       <el-table-column prop="id" label="会话编号" min-width="115"/>
       <el-table-column label="状态" min-width="100"><template #default="{row}"><el-tag :type="row.status==='CLOSED'?'info':'success'">{{ states[row.status] }}</el-tag></template></el-table-column>
       <el-table-column label="开始时间" min-width="165"><template #default="{row}">{{ format(row.created_at) }}</template></el-table-column>

@@ -40,7 +40,10 @@ async function refresh(){
   finally{if(id===revision)busy.value=false}
 }
 onMounted(refresh)
-function switchTab(next){if(tab.value===next)return;modelForm.apiKey='';tab.value=next;if(next==='history'){revision++;busy.value=false;error.value=''}else refresh()}
+const tabDirection=ref('forward')
+const tabOrder=['sites','history','alerts','moderation']
+function inertPanel(panel){panel.inert=true;panel.setAttribute('aria-hidden','true')}
+function switchTab(next){if(tab.value===next)return;tabDirection.value=tabOrder.indexOf(next)<tabOrder.indexOf(tab.value)?'back':'forward';modelForm.apiKey='';tab.value=next;if(next==='history'){revision++;busy.value=false;error.value=''}else refresh()}
 function resetAlerts(){before.value=null;previous.value=[];refresh()}
 function nextPage(){
   if(!hasMore.value||busy.value||!alerts.value.length)return
@@ -106,9 +109,12 @@ async function testModeration(){
       <header class="workspace-panel-head"><div class="workspace-panel-title"><h2>在线客服运营</h2><p>管理客户客服入口、会话记录、风险线索和审核通知。</p></div><span class="panel-count">{{ sites.length }}<small>个站点</small></span></header>
       <div class="workspace-table-body support-body">
     <div class="support-admin-toolbar">
-      <div aria-label="客服运营菜单"><el-button :type="tab==='sites'?'primary':'default'" @click="switchTab('sites')">客服站点</el-button><el-button :type="tab==='history'?'primary':'default'" @click="switchTab('history')">会话记录</el-button><el-button :type="tab==='alerts'?'primary':'default'" @click="switchTab('alerts')">风险告警</el-button><el-button :type="tab==='moderation'?'primary':'default'" @click="switchTab('moderation')">审核与通知</el-button></div>
+      <div aria-label="客服运营菜单"><el-button :aria-pressed="tab==='sites'" :type="tab==='sites'?'primary':'default'" @click="switchTab('sites')">客服站点</el-button><el-button :type="tab==='history'?'primary':'default'"  :aria-pressed="tab==='history'" @click="switchTab('history')">会话记录</el-button><el-button :type="tab==='alerts'?'primary':'default'"  :aria-pressed="tab==='alerts'" @click="switchTab('alerts')">风险告警</el-button><el-button :type="tab==='moderation'?'primary':'default'"  :aria-pressed="tab==='moderation'" @click="switchTab('moderation')">审核与通知</el-button></div>
       <div v-if="tab!=='history'"><el-button :disabled="busy" @click="refresh">刷新</el-button><el-button v-if="tab==='sites'" type="primary" :disabled="!activeCustomers.length" @click="edit()">新增客服站点</el-button></div>
     </div>
+    <div class="support-tab-stage">
+      <Transition name="support-panel-swap" @before-leave="inertPanel">
+        <div :key="tab" class="support-tab-panel" :data-direction="tabDirection">
     <ReadRegion v-if="tab!=='history'" :pending="busy" :loaded="readTabs.has(tab)" :error="error" @retry="refresh"/>
     <template v-if="tab==='sites' && readTabs.has(tab)">
       <p class="muted">站点绑定一个客户。开放前请确认已约定审核范围，并填写向访客公开的隐私说明。</p>
@@ -150,6 +156,9 @@ async function testModeration(){
         <el-button type="primary" :loading="saving" native-type="submit">保存审核设置</el-button><el-button :disabled="!moderation.keySet||saving" @click="testModeration">测试已保存的模型</el-button>
       </el-form>
     </template>
+        </div>
+      </Transition>
+    </div>
     <el-dialog v-model="siteDialog" :title="editing?'编辑客服站点':'新增客服站点'" width="min(600px,94vw)" :close-on-click-modal="false" @closed="form.password=''">
       <el-form label-position="top" @submit.prevent="save">
         <el-form-item label="客户公司"><el-input v-if="editing" :model-value="editing.customer_name" disabled/><el-select v-else v-model="form.customerId" placeholder="选择启用的客户" filterable><el-option v-for="customer in activeCustomers" :key="customer.id" :label="customer.name" :value="customer.id"/></el-select></el-form-item>

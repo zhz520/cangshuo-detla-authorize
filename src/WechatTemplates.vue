@@ -25,7 +25,7 @@
       </article>
     </div>
 
-    <el-tabs v-model="activeTab" class="template-tabs">
+    <el-tabs v-model="activeTab" v-tab-motion="activeTab" class="template-tabs motion-tabs" v-if="readOnce">
       <el-tab-pane label="业务模板方案" name="schemes">
         <div class="section-head">
           <div class="filter-bar">

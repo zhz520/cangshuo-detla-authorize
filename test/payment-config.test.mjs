@@ -39,8 +39,10 @@ test('WeChat fields are required only by the methods that use them', async () =>
   assert.match(server, /uploadPaymentKey/)
 })
 
-test('the production payment UI registers the upload component and its styles', async () => {
-  const ui = await read('../src/authority-ui.js')
-  assert.match(ui, /ElUpload/)
-  assert.match(ui, /components\/upload\/style\/css\.mjs/)
+test('payment settings own the upload component and styles outside the startup bundle', async () => {
+  const [entry, settings] = await Promise.all([read('../src/authority-ui.js'),read('../src/PaymentSettings.vue')])
+  assert.doesNotMatch(entry, /ElUpload|components\/upload\//)
+  assert.match(settings, /import ElUpload from 'element-plus\/es\/components\/upload\/index.mjs'/)
+  assert.match(settings, /import 'element-plus\/es\/components\/upload\/style\/css.mjs'/)
+  assert.match(settings, /<el-upload\b/)
 })

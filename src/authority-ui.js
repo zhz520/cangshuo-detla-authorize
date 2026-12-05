@@ -1,15 +1,15 @@
+import Drawer from './SnapDrawer.vue'
 import '../server/presentation/motion-v1.css'
 import { createApp, defineComponent, h } from 'vue'
-import { ElMessage, ElRow, ElCol, ElAlert, ElButton, ElCard, ElCheckbox, ElCheckboxGroup, ElDatePicker, ElDialog, ElDrawer, ElForm, ElFormItem, ElInput, ElInputNumber, ElLoading, ElOption, ElPagination, ElSelect, ElSwitch, ElTable, ElTableColumn, ElTabs, ElTabPane, ElTag, ElUpload, ElConfigProvider } from 'element-plus'
+import { ElMessage, ElAlert, ElButton, ElCard, ElCheckbox, ElCheckboxGroup, ElEmpty, ElTooltip, ElOptionGroup, ElDialog,  ElForm, ElFormItem, ElInput, ElInputNumber, ElLoading, ElOption, ElPagination, ElSelect, ElSwitch, ElTable, ElTableColumn, ElTabs, ElTabPane, ElTag, ElConfigProvider } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/es/components/alert/style/css.mjs'
-import 'element-plus/es/components/row/style/css.mjs'
-import 'element-plus/es/components/col/style/css.mjs'
 import 'element-plus/es/components/button/style/css.mjs'
 import 'element-plus/es/components/card/style/css.mjs'
 import 'element-plus/es/components/checkbox/style/css.mjs'
 import 'element-plus/es/components/checkbox-group/style/css.mjs'
-import 'element-plus/es/components/date-picker/style/css.mjs'
+import 'element-plus/es/components/empty/style/css.mjs'
+import 'element-plus/es/components/option-group/style/css.mjs'
 import 'element-plus/es/components/dialog/style/css.mjs'
 import 'element-plus/es/components/drawer/style/css.mjs'
 import 'element-plus/es/components/form/style/css.mjs'
@@ -28,7 +28,6 @@ import 'element-plus/es/components/table-column/style/css.mjs'
 import 'element-plus/es/components/tabs/style/css.mjs'
 import 'element-plus/es/components/tab-pane/style/css.mjs'
 import 'element-plus/es/components/tag/style/css.mjs'
-import 'element-plus/es/components/upload/style/css.mjs'
 import App from './App.vue'
 import './style.css'
 import './styles/redesign.css'
@@ -57,6 +56,15 @@ const appendOverlayToBody = (component, name) => defineComponent({
   }
 })
 const Dialog = appendOverlayToBody(ElDialog, 'ElDialog')
-const Drawer = appendOverlayToBody(ElDrawer, 'ElDrawer')
-for (const component of [ElRow, ElCol, ElAlert, ElButton, ElCard, ElCheckbox, ElCheckboxGroup, ElDatePicker, Dialog, Drawer, ElForm, ElFormItem, ElInput, ElInputNumber, ElOption, ElPagination, ElSelect, ElSwitch, ElTable, ElTableColumn, ElTabs, ElTabPane, ElTag, ElUpload]) app.component(component.name, component)
+
+for (const component of [ElAlert, ElButton, ElCard, ElCheckbox, ElCheckboxGroup, ElEmpty, ElTooltip, ElOptionGroup, Dialog, Drawer, ElForm, ElFormItem, ElInput, ElInputNumber, ElOption, ElPagination, ElSelect, ElSwitch, ElTable, ElTableColumn, ElTabs, ElTabPane, ElTag]) app.component(component.name, component)
+// 从可见的 Tab 顺序判断方向，保留 Element Plus 的键盘导航和 v-show。
+app.directive('tab-motion', {
+  beforeUpdate(el,{value,oldValue}){
+    if(value===oldValue)return
+    const tabs=[...el.querySelectorAll(':scope > .el-tabs__header [role="tab"]')]
+    const index=id=>tabs.findIndex(tab=>tab.id==='tab-'+id)
+    el.dataset.tabDirection=index(value)<index(oldValue)?'back':'forward'
+  }
+})
 app.use(ElLoading).mount('#app')

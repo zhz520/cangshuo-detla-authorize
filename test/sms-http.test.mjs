@@ -214,3 +214,127 @@ test('Aliyun HTTP receipt push is token protected, verified against QuerySendDet
     fixture.store.close()
   }
 })
+
+function signedPost(base, path, body, instance, secret, key = '', nonce = randomUUID()) {
+  const raw = JSON.stringify(body)
+  const headers = signedHeaders(instance, secret, 'POST', path, raw, nonce, key)
+  if (key) headers['idempotency-key'] = key
+  return fetch(base + path, { method: 'POST', headers, body: raw })
+}
+
+test('signed records are read-only, bounded, and private even between sibling instances', async () => {
+  const { store, sms, project, instance, credential, provider } = setup()
+  const server = createAuthorityServer(store, { sms })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = 'http://127.0.0.1:' + server.address().port
+  const path = '/api/sms/v1/records'
+  const sibling = randomUUID()
+  const records = (body = {}, nonce) => signedPost(base, path, body, instance, credential.secret, '', nonce)
+  try {
+    store.createInstance({ id: sibling, customerId: 'sms-http-customer', projectId: project, name: 'sibling', domains: ['sibling.example.test'] }, 'owner')
+    const other = sms.rotateCredential(sibling)
+    assert.deepEqual(await (await records()).json(), { records: [] })
+    const input = { templateKey: 'otp_login', phone: '138' + '0000' + '0123', variables: { code: '123456' }, clientVersion: '1.17.0' }
+    const sent = await sms.send(instance, input, 'records-first')
+    await sms.send(sibling, { ...input, phone: '139' + '0000' + '0456' }, 'records-sibling')
+    sms.applyReceipts([{ out_id: sent.requestId, biz_id: 'biz-http', success: true }])
+    const original = store.db.prepare('SELECT * FROM sms_requests WHERE id=?').get(sent.requestId)
+    const expected = { createdAt: original.created_at, completedAt: original.completed_at, scene: 'LOGIN', phoneMasked: '138****0123',
+      status: 'DELIVERED', billingStatus: 'CHARGED', chargedCents: 5 }
+    const nonce = randomUUID()
+    const response = await records({ instanceId: instance }, nonce)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await response.json(), { records: [expected] })
+    assert.equal((await records({ instanceId: instance }, nonce)).status, 401)
+    assert.equal((await records({ instanceId: sibling })).status, 403)
+    assert.equal((await signedPost(base, path, {}, sibling, credential.secret)).status, 401)
+    const own = await (await signedPost(base, path, {}, sibling, other.secret)).json()
+    assert.equal(own.records.length, 1)
+    assert.equal(own.records[0].phoneMasked, '139****0456')
+    assert.equal(own.records[0].status, 'ACCEPTED')
+    assert.equal(own.records[0].completedAt, null)
+    assert.equal(own.records[0].chargedCents, 0)
+    for (const body of [{ limit: 0 }, { limit: 51 }, { limit: null }, { limit: '1' }, { limit: 1.5 }, { page: 1 }, { projectId: project }])
+      assert.equal((await records(body)).status, 400)
+    assert.equal((await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401)
+    assert.equal((await fetch(base + path, { headers: signedHeaders(instance, credential.secret, 'GET', path, '', randomUUID()) })).status, 404)
+    // Non-conforming legacy text must never be reflected, even in an allowed column.
+    store.db.prepare('UPDATE sms_requests SET phone_masked=?,scene=?,error_code=?,status=?,billing_status=? WHERE id=?')
+      .run(input.phone, sent.requestId, sent.providerMessageId, 'internal-state', 'internal-billing', sent.requestId)
+    assert.deepEqual((await (await records()).json()).records, [{ ...expected, phoneMasked: '****', scene: 'GENERAL', status: 'UNKNOWN', billingStatus: 'UNKNOWN', chargedCents: 0 }])
+    // Create a synthetic history without sending more messages; check exact slice and ordering.
+    const add = store.db.prepare('INSERT INTO sms_requests(id,instance_id,project_id,request_key,template_id,scene,phone_hash,phone_masked,variables_digest,billing_mode,billing_status,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    for (let i = 0; i < 55; ++i) {
+      const at = new Date(Date.parse(original.created_at) + 1000 * (i + 1)).toISOString()
+      add.run(randomUUID(), instance, project, 'history-' + i, original.template_id, 'LOGIN', '', '138****0123', '', 'FREE', 'FREE', 'DELIVERED', at, at)
+    }
+    const latest = (await (await records({ limit: 50 })).json()).records
+    assert.equal(latest.length, 50)
+    assert.equal(latest[0].createdAt, new Date(Date.parse(original.created_at) + 55000).toISOString())
+    assert.deepEqual((await (await records()).json()).records, latest.slice(0, 20))
+    assert.deepEqual((await (await records({ limit: 1 })).json()).records, latest.slice(0, 1))
+    assert.equal(provider.calls, 2)
+    assert.deepEqual([sms.accountDetail(project).balance_cents, sms.accountDetail(project).reserved_cents], [95, 5])
+    store.db.prepare("UPDATE projects SET status='DISABLED' WHERE id=?").run(project)
+    assert.equal((await records()).status, 403)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    store.close()
+  }
+})
+
+test('only fresh pre-send refusals have explicit codes, not conflicting or invalidated replays', async () => {
+  const { store, sms, project, instance, credential, provider } = setup()
+  const server = createAuthorityServer(store, { sms })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = 'http://127.0.0.1:' + server.address().port
+  const input = { templateKey: 'otp_login', phone: '138' + '0000' + '0123', variables: { code: '123456' }, clientVersion: '1.17.0' }
+  const send = (body = {}, key = randomUUID()) => signedPost(base, '/api/sms/v1/send', { ...input, ...body }, instance, credential.secret, key)
+  const check = async (body, status, code, key) => {
+    const response = await send(body, key)
+    assert.equal(response.status, status)
+    assert.equal((await response.json()).errorCode, code)
+  }
+  const set = (name, value) => store.db.prepare('UPDATE sms_accounts SET ' + name + '=? WHERE project_id=?').run(value, project)
+  try {
+    const key = randomUUID()
+    assert.equal((await send({}, key)).status, 200)
+    await check({ templateKey: 'nonexistent' }, 409, 'SMS_TEMPLATE_NOT_CONFIGURED')
+    await check({ variables: {} }, 400, 'SMS_TEMPLATE_INVALID')
+    await check({ phone: null }, 400, 'SMS_PHONE_INVALID')
+    await check({ clientVersion: 'invalid' }, 400, 'SMS_CLIENT_VERSION_INVALID')
+    await check({ phone: null }, 409, undefined, key)
+    await check({ variables: { code: '654321' } }, 409, undefined, key)
+    // This one named 500 is the local template-version gate, not a transport/provider error.
+    store.db.prepare("UPDATE sms_templates SET min_client_version='invalid' WHERE template_key=?").run('otp_login')
+    await check({}, 500, 'SMS_TEMPLATE_VERSION_INVALID')
+    const replay = await send({}, key)
+    assert.equal(replay.status, 200)
+    assert.equal((await replay.json()).status, 'ACCEPTED')
+    store.db.prepare("UPDATE sms_templates SET min_client_version='1.16.5' WHERE template_key=?").run('otp_login')
+    set('enabled', 0)
+    await check({}, 403, 'SMS_ACCOUNT_DISABLED')
+    await check({}, 409, undefined, key)
+    set('enabled', 1)
+    set('unit_price_cents', 200)
+    await check({}, 409, 'SMS_INSUFFICIENT_BALANCE')
+    set('unit_price_cents', 5)
+    set('billing_mode', 'PACKAGE')
+    await check({}, 409, 'SMS_INSUFFICIENT_PACKAGE')
+    set('billing_mode', 'METERED')
+    set('daily_limit', 1)
+    await check({}, 429, 'SMS_DAILY_LIMIT')
+    set('daily_limit', 0)
+    set('monthly_limit', 1)
+    await check({}, 429, 'SMS_MONTHLY_LIMIT')
+    store.db.prepare("UPDATE sms_templates SET status='RETIRED' WHERE template_key=?").run('otp_login')
+    await check({}, 409, undefined, key)
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM sms_requests').get().n, 1)
+    assert.equal(provider.calls, 1)
+    assert.deepEqual([sms.accountDetail(project).balance_cents, sms.accountDetail(project).reserved_cents], [100, 5])
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    store.close()
+  }
+})

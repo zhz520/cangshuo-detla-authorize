@@ -13,8 +13,8 @@ const {privateKey}=generateKeyPairSync('ed25519',{privateKeyEncoding:{type:'pkcs
 const store=new AuthorityStore({database:':memory:',privateKey,ownerUsername:'owner',ownerPassword:'Feedback-test-only-2026'})
 store.transaction(()=>{for(let i=0;i<10000;i++)store.db.prepare('INSERT INTO customers VALUES (?,?,?,?,?)').run('customer-'+i,'客户 '+i,'ACTIVE','隔离性能数据',new Date().toISOString())})
 store.releaseService.create({version:'1.4.1',channel:'stable',notes:'中心发布说明 https://github.com/fixture/private',sourceUrl:'https://github.com/zhz520/cangshuo-detla/releases/tag/v1.4.1'},'test');store.releaseService.publish('detla','1.4.1','test')
-const server=createAuthorityServer(store,{staticDirectory:path.resolve('dist')});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-const base=`http://127.0.0.1:${server.address().port}`,browser=await chromium.launch({headless:true}),context=await browser.newContext({viewport:{width:1440,height:900}}),page=await context.newPage(),errors=[],external=[],checks=[]
+const server=createAuthorityServer(store,{staticDirectory:path.resolve(process.env.E2E_DIST || 'dist')});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+const base=`http://127.0.0.1:${server.address().port}`,browser=await chromium.launch({headless:true,executablePath:process.env.E2E_CHROMIUM_EXECUTABLE}),context=await browser.newContext({viewport:{width:1440,height:900}}),page=await context.newPage(),errors=[],external=[],checks=[]
 let sessionFailure=true,dataFailure=false,dataRequests=0,writes=0,holdData=null,releaseData
 page.on('pageerror',error=>errors.push(error.message))
 await context.route('**/*',async route=>{

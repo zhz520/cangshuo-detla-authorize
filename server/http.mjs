@@ -261,6 +261,7 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
       if (route.startsWith('/api/sms/v1/')) {
         const instanceId = sms.verifyClient(request.headers, method, route, rawBody, body)
         if (route === '/api/sms/v1/send' && method === 'POST') return json(await sms.send(instanceId, body, request.headers['idempotency-key']))
+        if (route === '/api/sms/v1/records' && method === 'POST') return json(sms.clientRecords(instanceId, body))
         if (route === '/api/sms/v1/account' && method === 'GET') return json(sms.clientAccount(instanceId))
         if (route === '/api/sms/v1/packages' && method === 'GET') return json(sms.availablePackages(instanceId))
         let packageCheckout = route.match(/^\/api\/sms\/v1\/packages\/([a-f\d-]{36})\/checkout$/)

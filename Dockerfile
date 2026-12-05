@@ -1,19 +1,19 @@
-FROM node:24-bookworm-slim AS build
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN npm_config_registry=https://registry.npmjs.org npm_config_replace_registry_host=always npm ci --no-audit --no-fund
 COPY index.html support.html vite.config.js ./
 COPY src ./src
 COPY server/wechat-notification-sources.json server/wechat-template-defaults.mjs server/wechat-semantic-plan.mjs ./server/
 COPY server/presentation/motion-v1.css ./server/presentation/motion-v1.css
 RUN npm run build
 
-FROM node:24-bookworm-slim AS runtime-deps
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime-deps
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN npm_config_registry=https://registry.npmjs.org npm_config_replace_registry_host=always npm ci --no-audit --no-fund --omit=dev
 
-FROM node:24-bookworm-slim
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 WORKDIR /app
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node server ./server

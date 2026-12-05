@@ -117,3 +117,8 @@
 .support-compact .support-thread-bar{padding-block:4px}
 .support-compact .support-stream{padding-block:8px}
 .support-compact .support-composer{padding-top:6px}
+
+@media (max-width:660px) and (prefers-reduced-motion:no-preference) {
+  .support-thread[data-thread-enter] { animation: support-thread-in var(--delta-motion-tab) var(--delta-motion-ease); }
+  @keyframes support-thread-in { from { opacity: .8; transform: translateX(12px); } }
+}

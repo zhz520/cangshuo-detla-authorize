@@ -2,13 +2,16 @@ import {
   createCipheriv, createDecipheriv, createHash, createHmac,
   randomBytes, randomUUID, timingSafeEqual
 } from 'node:crypto'
-import { compareVersions, fail, identifier, integer, text } from './store.mjs'
+import { HttpError, compareVersions, fail, identifier, integer, text } from './store.mjs'
 import { AliyunSmsProvider, SmsProviderUncertain } from './sms-provider.mjs'
 import { noticeCatalog, noticeVariables } from '../src/sms-notice-catalog.js'
 
 const MODES = new Set(['METERED', 'PACKAGE', 'HYBRID'])
 const TEMPLATE_STATUS = new Set(['DRAFT', 'ACTIVE', 'RETIRED'])
 const PACKAGE_STATUS = new Set(['DRAFT', 'ACTIVE', 'RETIRED'])
+const RECORD_SCENES = new Set(['LOGIN', 'RESET', 'BIND_OLD', 'BIND_NEW', 'WECHAT_BIND', ...noticeCatalog.map(item => item.group.toUpperCase())])
+const RECORD_STATES = new Set(['RESERVED', 'ACCEPTED', 'DELIVERED', 'FAILED', 'UNKNOWN'])
+const BILLING_STATES = new Set(['RESERVED', 'CHARGED', 'RELEASED', 'FREE'])
 const PHONE = /^1[3-9][0-9]{9}$/
 const KEY = /^[A-Za-z0-9:_-]{8,128}$/
 const stamp = () => new Date().toISOString()
@@ -82,6 +85,10 @@ function parseVariables(value) {
     const parsed = JSON.parse(value || '[]')
     return Array.isArray(parsed) ? parsed : []
   } catch { return [] }
+}
+
+function recordTime(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) ? value : null
 }
 
 function maskPhone(phone) {
@@ -534,8 +541,8 @@ export class SmsService {
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString()
     const count = start => this.db.prepare("SELECT COUNT(*) AS count FROM sms_requests WHERE project_id=? AND status IN ('RESERVED','ACCEPTED','DELIVERED','UNKNOWN') AND created_at>=?")
       .get(account.project_id, start).count
-    if (daily && count(dayStart) >= daily) fail('短信每日发送上限已达到', 429)
-    if (monthly && count(monthStart) >= monthly) fail('短信每月发送上限已达到', 429)
+    if (daily && count(dayStart) >= daily) fail('短信每日发送上限已达到', 429, 'SMS_DAILY_LIMIT')
+    if (monthly && count(monthStart) >= monthly) fail('短信每月发送上限已达到', 429, 'SMS_MONTHLY_LIMIT')
   }
 
   providerConfig() {
@@ -549,18 +556,26 @@ export class SmsService {
 
   async send(instanceId, body = {}, requestKey) {
     const instance = this.instanceProject(text(instanceId, '实例编号', 36))
-    const account = this.ensureAccount(instance.project_id)
-    if (account.enabled !== 1) fail('短信服务账户已停用', 403)
-    const template = this.templateForSend(body.templateKey)
-    const phone = text(body.phone, '手机号', 20).replace(/\s+/g, '')
-    if (!PHONE.test(phone)) fail('手机号格式不正确')
-    const variables = this.validateVariables(template, body.variables)
     const key = optionalText(requestKey || body.requestKey, '幂等键', 128)
     if (!KEY.test(key)) fail('幂等键格式不正确')
+    const existing = this.db.prepare('SELECT * FROM sms_requests WHERE instance_id=? AND request_key=?').get(instance.instance_id, key)
+    const account = this.ensureAccount(instance.project_id)
+    let template, phone, variables
+    try {
+      if (account.enabled !== 1) fail('短信服务账户已停用', 403, 'SMS_ACCOUNT_DISABLED')
+      template = this.templateForSend(body.templateKey)
+      phone = typeof body.phone === 'string' && body.phone.trim().length <= 20 ? body.phone.trim().replace(/\s+/g, '') : ''
+      if (!PHONE.test(phone)) fail('手机号格式不正确', 400, 'SMS_PHONE_INVALID')
+      variables = this.validateVariables(template, body.variables)
+    } catch (error) {
+      // A previous attempt already exists. A changed payload, account or template
+      // cannot prove that attempt was never sent. Do not expose a pre-send code.
+      if (existing && error instanceof HttpError) fail('短信幂等请求无法重新校验，请查询原请求状态', 409)
+      throw error
+    }
     if (!this.receiptKey) fail('短信回执渠道尚未配置', 503)
     const digest = 'hmac:' + createHmac('sha256', this.masterKey || this.receiptKey).update(JSON.stringify(variables)).digest('hex')
     const phoneHash = this.phoneHashKey(phone)
-    const existing = this.db.prepare('SELECT * FROM sms_requests WHERE instance_id=? AND request_key=?').get(instance.instance_id, key)
     if (existing) {
       if (existing.phone_hash !== phoneHash || existing.template_id !== template.id ||
           (existing.variables_digest.startsWith('hmac:') && existing.variables_digest !== digest))
@@ -579,7 +594,7 @@ export class SmsService {
     let charge = billable ? price * units : 0
     if (billable && account.billing_mode === 'PACKAGE') {
       packageRow = this.activePackages(instance.project_id, units)[0] || null
-      if (!packageRow) fail('短信套餐不足，请先购买套餐', 409)
+      if (!packageRow) fail('短信套餐不足，请先购买套餐', 409, 'SMS_INSUFFICIENT_PACKAGE')
       charge = 0
     } else if (billable && account.billing_mode === 'HYBRID') {
       packageRow = this.activePackages(instance.project_id, units)[0] || null
@@ -588,7 +603,7 @@ export class SmsService {
     }
     if (billable && billingMode === 'METERED') {
       const wallet = this.db.prepare('SELECT * FROM sms_wallets WHERE project_id=?').get(instance.project_id)
-      if (!wallet || wallet.balance_cents - wallet.reserved_cents < charge) fail('短信余额不足，请联系平台充值', 409)
+      if (!wallet || wallet.balance_cents - wallet.reserved_cents < charge) fail('短信余额不足，请联系平台充值', 409, 'SMS_INSUFFICIENT_BALANCE')
     }
     const requestId = randomUUID()
     const time = this.now()
@@ -597,11 +612,11 @@ export class SmsService {
       if (billable && packageRow) {
         const changed = this.db.prepare("UPDATE sms_package_balances SET reserved_count=reserved_count+?,updated_at=? WHERE id=? AND remaining_count-reserved_count>=? AND status='ACTIVE'")
           .run(units, time, packageRow.id, units).changes
-        if (!changed) fail('短信套餐额度已被占用，请重试', 409)
+        if (!changed) fail('短信套餐额度已被占用，请重试', 409, 'SMS_INSUFFICIENT_PACKAGE')
       } else if (billable && billingMode === 'METERED') {
         const changed = this.db.prepare('UPDATE sms_wallets SET reserved_cents=reserved_cents+?,updated_at=? WHERE project_id=? AND balance_cents-reserved_cents>=?')
           .run(charge, time, instance.project_id, charge).changes
-        if (!changed) fail('短信余额不足，请联系平台充值', 409)
+        if (!changed) fail('短信余额不足，请联系平台充值', 409, 'SMS_INSUFFICIENT_BALANCE')
       }
       this.db.prepare('INSERT INTO sms_requests(id,instance_id,project_id,request_key,template_id,scene,phone_hash,phone_masked,variables_digest,billing_mode,billing_status,billing_units,unit_price_cents,charge_cents,package_balance_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(requestId, instance.instance_id, instance.project_id, key, template.id, template.scene, phoneHash, maskPhone(phone), digest, billingMode, 'RESERVED', units, price, charge, packageRow?.id || null, 'RESERVED', time, time)
@@ -758,6 +773,23 @@ export class SmsService {
       balanceCents: wallet?.balance_cents || 0, reservedCents: wallet?.reserved_cents || 0, dailyLimit: account.daily_limit, monthlyLimit: account.monthly_limit,
       ready: account.enabled === 1 && this.settingsRaw().enabled === 1 && Boolean(this.receiptKey && this.masterKey), packages, templates, usage,
       availablePackages: this.availablePackages(instanceId) }
+  }
+
+  clientRecords(instanceId, body) {
+    const instance = this.instanceProject(instanceId)
+    if (Object.keys(body).some(key => key !== 'limit' && key !== 'instanceId')) fail('流水查询参数不正确')
+    if ('instanceId' in body && body.instanceId !== instanceId) fail('短信请求实例不一致', 403)
+    const limit = integer(body.limit === undefined ? 20 : body.limit, '流水条数', 1, 50)
+    const rows = this.db.prepare(`SELECT created_at,completed_at,scene,phone_masked,status,billing_status,charge_cents
+      FROM sms_requests WHERE instance_id=? AND project_id=? ORDER BY created_at DESC,id DESC LIMIT ?`).all(instance.instance_id, instance.project_id, limit)
+    return { records: rows.map(row => ({
+      createdAt: recordTime(row.created_at), completedAt: recordTime(row.completed_at),
+      scene: RECORD_SCENES.has(row.scene) ? row.scene : 'GENERAL',
+      phoneMasked: /^1[3-9][0-9]\*{4}[0-9]{4}$/.test(row.phone_masked) ? row.phone_masked : '****',
+      status: RECORD_STATES.has(row.status) ? row.status : 'UNKNOWN',
+      billingStatus: BILLING_STATES.has(row.billing_status) ? row.billing_status : 'UNKNOWN',
+      chargedCents: row.billing_status === 'CHARGED' ? Math.max(0, number(row.charge_cents)) : 0
+    })) }
   }
 
   requestForInstance(instanceId, requestId) {

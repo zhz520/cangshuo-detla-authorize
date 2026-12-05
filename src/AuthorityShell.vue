@@ -8,7 +8,8 @@
         <div class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg></div>
         <div class="brand-copy"><strong>沧烁授权中心</strong></div>
       </div>
-      <nav class="nav-scroll" aria-label="运营菜单">
+      <nav ref="nav" class="nav-scroll" :class="{'has-selection-marker':marker}" aria-label="运营菜单">
+        <span v-if="marker" class="nav-selection-marker" :style="marker" aria-hidden="true"/>
         <section v-for="group in navigationGroups" :key="group.id" class="nav-section" :aria-labelledby="'nav-group-'+group.id">
           <h2 :id="'nav-group-'+group.id" class="nav-label">{{ group.name }}</h2>
           <button v-for="item in group.items" :key="item.id" type="button"
@@ -32,7 +33,23 @@
   </div>
 </template>
 <script setup>
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { navigationGroups } from './navigation.js'
-defineProps({ page:String, menuOpen:Boolean, mobileNav:Boolean, sidebarCollapsed:Boolean })
+const props=defineProps({ page:String, menuOpen:Boolean, mobileNav:Boolean, sidebarCollapsed:Boolean })
 defineEmits(['navigate','dismiss','toggle-collapse'])
+const nav=ref(null), marker=ref(null)
+function pinSelection(){
+  const container=nav.value
+  const row=container?.querySelector('button[aria-current="page"]')
+  if(!row?.offsetHeight)return
+  marker.value={'--nav-selection-y':row.offsetTop+'px','--nav-selection-h':row.offsetHeight+'px','--nav-selection-x':row.offsetLeft+'px','--nav-selection-w':row.offsetWidth+'px'}
+}
+let observer
+onMounted(()=>{
+  pinSelection()
+  observer=new ResizeObserver(pinSelection)
+  if(nav.value)observer.observe(nav.value)
+})
+watch(()=>[props.page,props.menuOpen,props.mobileNav,props.sidebarCollapsed],pinSelection,{flush:'post'})
+onBeforeUnmount(()=>observer?.disconnect())
 </script>

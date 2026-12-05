@@ -41,3 +41,10 @@
 4. GitHub Actions 的通过状态必须以新提交的实际运行记录确认。本地模拟支付、回执和浏览器结果不是生产联调。
 
 参考：[阿里云 SmsReport](https://help.aliyun.com/zh/sms/developer-reference/smsreport)、[腾讯云实名核验 API](https://cloud.tencent.com/document/product/1007/31320)、[腾讯云官方 Java SDK](https://github.com/TencentCloud/tencentcloud-sdk-java/blob/master/src/main/java/com/tencentcloudapi/faceid/v20180301/FaceidClient.java)。
+
+
+### 发送记录联查（授权中心 0.9.17 起）
+
+客户服务端沿用实例签名调用 `POST /api/sms/v1/records`，传 `limit`（默认 20，最多 50）。范围来自已验签实例，不接受按客户或项目扩大范围；只返回脱敏号码、用途、时间、投递与计费状态。验证码流水和客户业务队列是两种记录，网关受理不等于运营商送达。此查询不发短信、不查询实时运营商、不结算。
+
+发送拒绝只认与 HTTP 状态匹配的已定义错误码。未配置模板及余额不足不自动重试；超时、普通 409 或不可验证的响应不能证明未发送。历史未知记录不得因当前模板缺失而改写、补发或冲账。

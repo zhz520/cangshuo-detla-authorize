@@ -8,14 +8,14 @@
             <span class="muted">授权中心统一发送、计费和套餐管理</span>
           </div>
           <div class="sms-head-actions">
-            <el-tag :type="settings.enabled ? 'success' : 'info'">{{ settings.enabled ? '已启用' : '未启用' }}</el-tag>
+            <el-tag v-if="readOnce" :type="settings.enabled ? 'success' : 'info'">{{ settings.enabled ? '已启用' : '未启用' }}</el-tag>
             <el-button :disabled="loading" @click="load">刷新</el-button>
           </div>
         </div>
       </template>
       <el-alert title="授权中心统一接入时，阿里云 AccessKey 只保存在这里；客户也可以在自己的后台选择阿里云直连并自行保存密钥。" type="info" :closable="false" show-icon />
       <ReadRegion :pending="loading" :loaded="readOnce" :error="readError" @retry="load"/>
-      <el-tabs v-if="readOnce" v-model="tab" class="sms-tabs">
+      <el-tabs v-if="readOnce" v-model="tab" v-tab-motion="tab" class="sms-tabs motion-tabs">
         <el-tab-pane label="接入配置" name="settings">
           <el-form label-position="top" class="sms-form" :disabled="saving">
             <div class="form-grid">

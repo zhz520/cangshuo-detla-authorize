@@ -11,7 +11,7 @@ const {privateKey}=generateKeyPairSync('ed25519',{privateKeyEncoding:{type:'pkcs
 const ownerPassword='Local-owner-fixture-2026',agentPassword='Local-agent-fixture-2026'
 const store=new AuthorityStore({database:':memory:',privateKey,ownerUsername:'owner',ownerPassword})
 store.createCustomer({id:'demo-company',name:'演示公司'},'fixture')
-const server=createAuthorityServer(store,{staticDirectory:path.resolve('dist')})
+const server=createAuthorityServer(store,{staticDirectory:path.resolve(process.env.E2E_DIST || 'dist')})
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
 const base='http://127.0.0.1:'+server.address().port
 const profile=process.env.SUPPORT_E2E_PROFILE||'desktop'

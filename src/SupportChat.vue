@@ -244,7 +244,7 @@ function closeConversation(){
             <button class="support-link" :disabled="listPage===1" @click="changePage(listPage-1)">上一页</button><span>{{ listPage }}</span><button class="support-link" :disabled="!hasNext" @click="changePage(listPage+1)">下一页</button>
           </div>
         </aside>
-        <section v-if="!agent||selected" class="support-thread" aria-label="聊天会话">
+        <section v-if="!agent||selected" class="support-thread" aria-label="聊天会话" :data-thread-enter="agent || undefined">
           <div v-if="agent" class="support-thread-bar">
             <button class="support-link mobile-back" :disabled="busy" @click="choose(null)">返回</button><strong>访客 #{{ selected }}</strong>
             <button v-if="status==='OPEN'&&!confirmClose" class="support-link header-action" :disabled="busy" @click="confirmClose=true">结束会话</button>
