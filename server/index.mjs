@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { AuthorityStore } from './store.mjs'
 import { createAuthorityServer } from './http.mjs'
+import { startLocalControl } from './local-release-ipc.mjs'
+import { localReleaseOperation } from './local-release-operation.mjs'
 import { Mailer } from './mail.mjs'
 
 const envPath = process.env.AUTHORITY_ENV_FILE || '.env.local'
@@ -35,5 +37,16 @@ async function checkReleases(){
 const releaseTimer=setInterval(checkReleases,15*60000);releaseTimer.unref()
 setTimeout(checkReleases,5000).unref()
 setTimeout(background,5000).unref()
+// Native releases run on Linux; Windows development keeps the legacy Web interface only.
+const localControl = process.platform === 'linux' ? await startLocalControl(request => localReleaseOperation(store, request)) : null
 server.listen(Number(process.env.PORT || 17441), process.env.HOST || '127.0.0.1', () => console.log(`授权运营后台已启动：${process.env.HOST || '127.0.0.1'}:${process.env.PORT || 17441}`))
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close(() => { store.close(); process.exit(0) }))
+let stopping = false
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => {
+  if (stopping) return
+  stopping = true
+  clearInterval(timer); clearInterval(releaseTimer)
+  await Promise.all([server, localControl].filter(Boolean).map(listener =>
+    new Promise(resolve => listener.close(resolve))))
+  store.close()
+  process.exit(0)
+})

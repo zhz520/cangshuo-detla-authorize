@@ -130,6 +130,10 @@ export class ServiceGroups {
     const targetVersion = version(body.targetVersion, '目标版本')
     const fromVersion = version(body.fromVersion, '当前版本')
     if (compareVersions(targetVersion, fromVersion) < 0) fail('目标版本不能低于当前版本')
+    // Never create a second Web plan after a host CLI issue, including after expiration.
+    if (this.db.prepare("SELECT 1 FROM shared_release_plans WHERE group_id=? AND target_version=? AND created_by='ops:local-release'").get(groupId,targetVersion)) {
+      fail('该版本已有受控 CLI 签发记录，请核对 worker 状态，不要重复签发',409)
+    }
     const release = this.db.prepare(`SELECT version,notes,source_url,status,assets,items FROM release_catalog
       WHERE product_id=? AND version=?`).get(group.product_id, targetVersion)
     if (!release) fail('正式版本目录不存在', 409)

@@ -63,6 +63,8 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
     const json = (data, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(data)) }
     try {
       const url = new URL(request.url, 'http://localhost'), route = url.pathname, method = request.method
+      // Never forward local release commands, even for loopback clients or authenticated operators.
+      if (/^\/(?:api\/)?local-release(?:\/|$)/.test(route)) return json({ error: 'NOT_FOUND' }, 404)
       if (route === bindingCallbackPath && method === 'GET') {
         response.setHeader('Referrer-Policy','no-referrer')
         try {
