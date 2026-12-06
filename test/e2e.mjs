@@ -40,7 +40,7 @@ const selectedCases=requestedCase?cases.filter(item=>item.name===requestedCase):
 if(!selectedCases.length)throw new Error('Unknown E2E_CASE: '+requestedCase)
 const results=[]
 try{
- for(const item of selectedCases){const browser=await item.engine.launch({headless:true,...(item.engine===chromium&&process.env.E2E_CHROMIUM_EXECUTABLE?{executablePath:process.env.E2E_CHROMIUM_EXECUTABLE}:{})});const context=await browser.newContext(item.options);if(item.name==='Android-WeChat')await context.addInitScript(()=>{AbortSignal.timeout=undefined});const page=await context.newPage();let mobileLayout=false;let dataRows=()=>page.locator('.el-table__body tr');const errors=[],external=[];let dataRequests=0
+ for(const item of selectedCases){const browser=await item.engine.launch({headless:!(item.engine===webkit&&process.env.E2E_WEBKIT_HEADED==='1'),...(item.engine===chromium&&process.env.E2E_CHROMIUM_EXECUTABLE?{executablePath:process.env.E2E_CHROMIUM_EXECUTABLE}:{})});const context=await browser.newContext(item.options);if(item.name==='Android-WeChat')await context.addInitScript(()=>{AbortSignal.timeout=undefined});const page=await context.newPage();let mobileLayout=false;let dataRows=()=>page.locator('.el-table__body tr');const errors=[],external=[];let dataRequests=0
   await context.route('**/*',route=>{if(new URL(route.request().url()).origin!==base){external.push(route.request().url());return route.abort()}if(new URL(route.request().url()).pathname==='/api/data')dataRequests++;return route.continue()})
   page.on('pageerror',error=>errors.push(error.message));
   try{

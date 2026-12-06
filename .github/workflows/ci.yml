@@ -66,7 +66,13 @@ jobs:
       - run: npm ci
       - run: npx --no-install playwright install --with-deps chromium webkit
       - run: npm run build
-      - run: node test/e2e.mjs
+      # Headless Linux WebKit can stop advancing a mobile composited dialog.
+      # Keep native touch and real animations using a virtual screen.
+      - run: |
+          case "$E2E_CASE" in
+            iOS-*|Small-320px) E2E_WEBKIT_HEADED=1 xvfb-run -a node test/e2e.mjs ;;
+            *) node test/e2e.mjs ;;
+          esac
         env:
           E2E_CASE: ${{ matrix.profile }}
           E2E_OUTPUT: ${{ runner.temp }}/authority-browser
