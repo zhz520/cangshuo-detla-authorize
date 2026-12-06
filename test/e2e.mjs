@@ -83,9 +83,31 @@ try{
      await expect(toggle).toBeFocused()
      await expect(page.locator('#operator-sidebar')).toHaveAttribute('inert','')
    }
+   async function activate(button){
+     if(item.engine!==webkit) return button.click()
+     {
+     // Linux WebKit's mobile actionability frame callback can stall here.
+     // Require a real stable, hit-testable touch target; do not force/dispatch a click.
+     await expect(button).toBeVisible()
+     await expect(button).toBeEnabled()
+     await button.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+     let previous, target
+     await expect.poll(async()=>{
+       const point=await button.evaluate(el=>{
+         const r=el.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2
+         return el.contains(document.elementFromPoint(x,y))?{x,y}:null
+       })
+       const stable=point&&previous&&Math.abs(point.x-previous.x)<0.5&&Math.abs(point.y-previous.y)<0.5
+       previous=point
+       if(stable)target=point
+       return Boolean(stable)
+     }).toBe(true)
+     await page.touchscreen.tap(target.x,target.y)
+     }
+   }
    async function navigate(name){
-     if(await toggle.isVisible())await toggle.click()
-     await menu.getByRole('button',{name,exact:true}).click()
+     if(await toggle.isVisible())await activate(toggle)
+     await activate(menu.getByRole('button',{name,exact:true}))
      await page.getByRole('heading',{name,exact:true,level:1}).waitFor()
      const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2)
      assert.equal(overflow,false,item.name+' '+name+' horizontal overflow')
@@ -99,29 +121,10 @@ try{
    await page.locator('[data-motion-page="wechatTemplates"]').evaluate(async el=>{
      await Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{})))
    })
-   const newSchemeButton=page.getByRole('button',{name:'新增方案',exact:true})
-   if(item.engine===webkit){
-     // Linux WebKit's mobile actionability frame callback can stall here.
-     // Require a real stable, hit-testable touch target; do not force/dispatch a click.
-     await expect(newSchemeButton).toBeVisible()
-     await expect(newSchemeButton).toBeEnabled()
-     await newSchemeButton.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
-     let previous, target
-     await expect.poll(async()=>{
-       const point=await newSchemeButton.evaluate(el=>{
-         const r=el.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2
-         return el.contains(document.elementFromPoint(x,y))?{x,y}:null
-       })
-       const stable=point&&previous&&Math.abs(point.x-previous.x)<0.5&&Math.abs(point.y-previous.y)<0.5
-       previous=point
-       if(stable)target=point
-       return Boolean(stable)
-     }).toBe(true)
-     await page.touchscreen.tap(target.x,target.y)
-   }else await newSchemeButton.click()
+   await activate(page.getByRole('button',{name:'新增方案',exact:true}))
    const newScheme=page.getByRole('dialog',{name:'新增模板方案'})
    await newScheme.waitFor()
-   await newScheme.evaluate(async el=>{await Promise.all(el.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{})))})
+   if(item.engine!==webkit)await newScheme.evaluate(async el=>{await Promise.all(el.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{})))})
    const center=await newScheme.locator('.el-dialog').evaluate(el=>{
      const r=el.getBoundingClientRect()
      return {dx:Math.abs(r.x+r.width/2-innerWidth/2),dy:Math.abs(r.y+r.height/2-innerHeight/2),width:r.width,view:innerWidth}
@@ -139,7 +142,8 @@ try{
      await page.screenshot({path:path.join(output,'template-source-picker.png'),animations:'disabled'})
      await picker.press('Escape')
    }
-   await newScheme.getByRole('button',{name:'取消',exact:true}).click()
+   await activate(newScheme.getByRole('button',{name:'取消',exact:true}))
+   await expect(newScheme).toBeHidden()
    if(item.name==='PC-Chrome'){
      const row=page.getByRole('row').filter({hasText:'管理员 · 新订单待处理'})
      await row.getByRole('button',{name:'查看示例'}).click()
