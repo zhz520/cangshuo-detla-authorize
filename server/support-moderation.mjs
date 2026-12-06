@@ -157,6 +157,32 @@ export class SupportModeration {
       return rows.length
     })
   }
+  async completeJson(systemPrompt, userPayload, { maxTokens = 700, timeoutMs = 20000, requireEnabled = true } = {}) {
+    const config = this.config()
+    if (!config.endpoint || !config.model || !config.secret) throw codeError('MODEL_NOT_CONFIGURED')
+    if (requireEnabled && !config.enabled) throw codeError('MODEL_DISABLED')
+    const url = endpoint(config.endpoint)
+    const response = await this.request(url.href, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.decrypt(config.secret) },
+      body: JSON.stringify({
+        model: config.model, stream: false, max_tokens: maxTokens,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: typeof userPayload === 'string' ? userPayload : JSON.stringify(userPayload) }
+        ]
+      })
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw codeError(response.status === 429 ? 'RATE_LIMIT' : response.status === 401 || response.status === 403 ? 'PROVIDER_AUTH' : 'PROVIDER_ERROR')
+    }
+    const payload = await cappedJson(response)
+    const raw = payload?.choices?.[0]?.message?.content
+    if (typeof raw !== 'string' || raw.length > 16000) throw codeError('INVALID_MODEL_OUTPUT')
+    try { return JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')) }
+    catch { throw codeError('INVALID_MODEL_OUTPUT') }
+  }
   async classify(config,content){
     const url=endpoint(config.endpoint), input=redactSupportExcerpt(content,1200)
     if(!input.trim())return null

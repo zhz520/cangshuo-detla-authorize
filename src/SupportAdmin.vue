@@ -10,6 +10,8 @@ const editing=ref(null), siteDialog=ref(false), selected=ref(null), detail=ref(n
 const hasMore=ref(false), previous=ref([]), before=ref(null)
 const form=reactive({ slug:'',customerId:'',title:'',agentUsername:'',password:'',privacyUrl:'',blockedDomains:'',enabled:false,aiCheck:false })
 const moderation=ref(null), modelForm=reactive({ enabled:false,endpoint:'',model:'',apiKey:'' })
+const chatAudit=ref(null), chatAuditRuns=ref([]), chatAuditDetail=ref(null), chatAuditDialog=ref(false)
+const chatAuditForm=reactive({ enabled:false, auditHour:3, alertEmails:'', customRules:'' })
 const activeCustomers=computed(()=>props.customers.filter(row=>row.status==='ACTIVE'))
 const statuses={OPEN:'待复核',CONFIRMED:'已确认',DISMISSED:'已排除'}
 const time=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—'
@@ -29,8 +31,23 @@ async function refresh(){
       const result=await props.api('/support-admin/sites')
       if(id===revision)sites.value=result.sites
     }else if(tab.value==='moderation'){
-      const result=await props.api('/support-admin/moderation')
-      if(id===revision){moderation.value=result;Object.assign(modelForm,{enabled:result.enabled,endpoint:result.endpoint,model:result.model,apiKey:''})}
+      const [result, auditSettings, runsResult] = await Promise.all([
+        props.api('/support-admin/moderation'),
+        props.api('/chat-audit/settings'),
+        props.api('/chat-audit/runs?limit=20')
+      ])
+      if(id===revision){
+        moderation.value=result
+        Object.assign(modelForm,{enabled:result.enabled,endpoint:result.endpoint,model:result.model,apiKey:''})
+        chatAudit.value=auditSettings
+        Object.assign(chatAuditForm,{
+          enabled:Boolean(auditSettings.enabled),
+          auditHour:Number(auditSettings.auditHour ?? 3),
+          alertEmails:(auditSettings.alertEmails||[]).join('\n'),
+          customRules:auditSettings.customRules||''
+        })
+        chatAuditRuns.value=runsResult.runs||[]
+      }
     }else{
       const result=await props.api('/support-admin/alerts?status='+status.value+(before.value?'&before='+before.value:''))
       if(id===revision){alerts.value=result.alerts;hasMore.value=result.hasMore}
@@ -90,8 +107,35 @@ async function saveModeration(){
   try{
     moderation.value=await props.api('/support-admin/moderation',{method:'PUT',body:{...modelForm}})
     modelForm.apiKey='';ElMessage.success('审核设置已保存')
+    chatAudit.value=await props.api('/chat-audit/settings')
   }catch(err){ElMessage.error(err.message)}
   finally{saving.value=false}
+}
+async function saveChatAudit(){
+  if(saving.value)return
+  saving.value=true
+  try{
+    chatAudit.value=await props.api('/chat-audit/settings',{method:'PUT',body:{
+      enabled:Boolean(chatAuditForm.enabled),
+      auditHour:Number(chatAuditForm.auditHour),
+      alertEmails:chatAuditForm.alertEmails,
+      customRules:chatAuditForm.customRules
+    }})
+    Object.assign(chatAuditForm,{
+      enabled:Boolean(chatAudit.value.enabled),
+      auditHour:Number(chatAudit.value.auditHour ?? 3),
+      alertEmails:(chatAudit.value.alertEmails||[]).join('\n'),
+      customRules:chatAudit.value.customRules||''
+    })
+    ElMessage.success('客户每日聊天审查设置已保存')
+  }catch(err){ElMessage.error(err.message)}
+  finally{saving.value=false}
+}
+async function openAuditRun(row){
+  chatAuditDetail.value=null
+  chatAuditDialog.value=true
+  try{chatAuditDetail.value=await props.api('/chat-audit/runs/'+row.id)}
+  catch(err){ElMessage.error(err.message);chatAuditDialog.value=false}
 }
 async function testModeration(){
   if(saving.value)return
@@ -155,6 +199,58 @@ async function testModeration(){
         <p class="muted">仅检查已开通 AI 的站点的客服文字。请先更新该站隐私说明。待检查 {{ moderation.pending }} 条，失败 {{ moderation.failed }} 条。</p>
         <el-button type="primary" :loading="saving" native-type="submit">保存审核设置</el-button><el-button :disabled="!moderation.keySet||saving" @click="testModeration">测试已保存的模型</el-button>
       </el-form>
+      <div v-if="chatAudit" class="chat-audit-section">
+        <div class="chat-audit-head">
+          <div>
+            <h3>客户每日聊天合规审查</h3>
+            <p class="muted">复用上方 AI 模型，每日自动审查所有接入客户的昨日业务聊天记录；检出违法违规即自动发邮件给授权中心人员，不留存客户完整聊天记录。</p>
+          </div>
+          <div class="moderation-status">
+            <el-tag :type="chatAudit.modelReady?'success':'warning'">{{ chatAudit.modelReady?'AI 模型已就绪':'请先保存上方 AI 模型' }}</el-tag>
+            <el-tag :type="chatAudit.smtpReady?'success':'warning'">{{ chatAudit.smtpReady?'告警邮箱已就绪':'待配置发信/收件邮箱' }}</el-tag>
+          </div>
+        </div>
+        <el-form label-position="top" class="model-form" @submit.prevent="saveChatAudit">
+          <el-form-item label="开启每日自动审查所有客户聊天记录">
+            <el-switch v-model="chatAuditForm.enabled" :disabled="!chatAudit.modelReady" aria-label="开启每日自动审查客户聊天记录"/>
+          </el-form-item>
+          <el-form-item label="每日审查触发时段（0–23 点，默认凌晨 3 点审查前一日记录）">
+            <el-input-number v-model="chatAuditForm.auditHour" :min="0" :max="23" :step="1" :precision="0"/>
+          </el-form-item>
+          <el-form-item label="违规告警收件邮箱（可选，每行或逗号分隔；留空则使用系统运营邮箱）">
+            <el-input v-model="chatAuditForm.alertEmails" type="textarea" :rows="2" maxlength="1000" :placeholder="chatAudit.effectiveRecipients?.length?'当前生效收件人：'+chatAudit.effectiveRecipients.join(', '):'请填写授权中心人员邮箱'"/>
+          </el-form-item>
+          <el-form-item label="补充审查规则（可选，如重点排查的导流话术或违禁业务）">
+            <el-input v-model="chatAuditForm.customRules" type="textarea" :rows="2" maxlength="1000" placeholder="留空则按内置涉黄/涉赌/涉诈/外挂黑产/洗钱/威胁/未成年人风险规则审查"/>
+          </el-form-item>
+          <el-button type="primary" :loading="saving" native-type="submit">保存聊天审查设置</el-button>
+        </el-form>
+        <div class="chat-audit-runs">
+          <h4>近期客户聊天审查记录（共 {{ chatAudit.totalRuns }} 次 · 累计检出 {{ chatAudit.totalFlagged }} 条违规）</h4>
+          <el-table :data="chatAuditRuns" row-key="id" empty-text="暂未收到客户每日聊天审查批次">
+            <el-table-column prop="audit_date" label="审查日期" width="115"/>
+            <el-table-column label="客户 / 项目" min-width="180">
+              <template #default="{row}"><strong>{{ row.customer_name || '—' }}</strong><br/><small class="muted">{{ row.project_name || row.instance_name || row.instance_id }}</small></template>
+            </el-table-column>
+            <el-table-column label="扫描范围" width="135">
+              <template #default="{row}">{{ row.scanned_sessions }} 会话 / {{ row.scanned_messages }} 条</template>
+            </el-table-column>
+            <el-table-column label="检出结果" width="115">
+              <template #default="{row}">
+                <el-tag :type="row.status==='FAILED'?'danger':row.flagged_count>0?'danger':'success'">
+                  {{ row.status==='FAILED'?'审查失败':row.flagged_count>0?row.flagged_count+' 条异常':'正常' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="邮件通知" width="105">
+              <template #default="{row}">{{ row.alerted_at ? '已入队' : (row.flagged_count>0 ? '未发信' : '—') }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="95">
+              <template #default="{row}"><el-button link type="primary" @click="openAuditRun(row)">查看详情</el-button></template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </div>
     </template>
         </div>
       </Transition>
@@ -187,6 +283,25 @@ async function testModeration(){
       </template>
       <template v-if="detail?.status==='OPEN'" #footer><el-button :disabled="!resolution.trim()||saving" @click="resolve('DISMISSED')">排除告警</el-button><el-button type="danger" :loading="saving" :disabled="!resolution.trim()" @click="resolve('CONFIRMED')">确认风险</el-button></template>
     </el-dialog>
+    <el-dialog v-model="chatAuditDialog" title="客户每日聊天合规审查详情" width="min(640px,94vw)">
+      <template v-if="chatAuditDetail">
+        <p><strong>{{ chatAuditDetail.run.customer_name || '—' }}</strong> · {{ chatAuditDetail.run.project_name || chatAuditDetail.run.instance_name }} · {{ chatAuditDetail.run.audit_date }}</p>
+        <p class="muted">扫描 {{ chatAuditDetail.run.scanned_sessions }} 个会话 / {{ chatAuditDetail.run.scanned_messages }} 条消息，检出 {{ chatAuditDetail.run.flagged_count }} 条异常{{ chatAuditDetail.run.last_error ? ' · 错误：'+chatAuditDetail.run.last_error : '' }}</p>
+        <div v-if="chatAuditDetail.findings.length" class="audit-finding-list">
+          <article v-for="item in chatAuditDetail.findings" :key="item.id" class="audit-finding-card">
+            <div class="audit-finding-head">
+              <el-tag :type="item.severity==='high'?'danger':'warning'" size="small">{{ item.severity==='high'?'高风险':'中风险' }}</el-tag>
+              <strong>{{ item.label }}</strong>
+              <span class="muted">会话 {{ item.session_ref }}</span>
+            </div>
+            <p class="audit-finding-reason">{{ item.reason }}</p>
+            <pre v-if="item.excerpt" class="support-excerpt">{{ item.excerpt }}</pre>
+          </article>
+        </div>
+        <p v-else class="muted">该日未检出违法违规线索。</p>
+      </template>
+      <p v-else class="muted">正在读取审查详情…</p>
+    </el-dialog>
       </div>
     </section>
   </section>
@@ -204,6 +319,14 @@ async function testModeration(){
 .support-excerpt{padding:12px;background:#f1f5fa;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
 .moderation-status{display:flex;align-items:center;gap:12px;margin-top:16px}
 .model-form{max-width:560px;margin-top:20px}
+.chat-audit-section{margin-top:28px;padding-top:24px;border-top:1px solid #eceff3}
+.chat-audit-head{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.chat-audit-head h3,.chat-audit-runs h4{margin:0 0 6px;font-size:16px}
+.chat-audit-runs{margin-top:24px}
+.audit-finding-list{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+.audit-finding-card{padding:12px 14px;border:1px solid #e5e8ef;border-radius:10px;background:#fafbfc}
+.audit-finding-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.audit-finding-reason{margin:0 0 8px;font-size:13px;color:#27303f}
 @media(max-width:560px){
   .support-body{padding:16px 2px}
   .support-admin-toolbar>[aria-label="客服运营菜单"]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;padding:5px;background:#f2f5fa;border-radius:11px}

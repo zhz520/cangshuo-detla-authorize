@@ -10,6 +10,7 @@ import { DEFAULT_PRODUCT } from './management.mjs'
 import { Mailer } from './mail.mjs'
 import { PaymentService } from './payments.mjs'
 import { Support } from './support.mjs'
+import { ChatComplianceAudit } from './chat-audit.mjs'
 import { UsageBilling } from './usage.mjs'
 import { IdentityVerificationService } from './identity.mjs'
 import { IdentityProviderSettings } from './identity-provider-settings.mjs'
@@ -40,6 +41,7 @@ const releaseNotesPage = (productId, release) => `<main data-motion-enter><p cla
 export function createAuthorityServer(store, { secureCookie = false, staticDirectory, allowedOrigins = [], support = new Support(store), payments = null, sms = new SmsService(store), wechat = new WechatOpenPlatform(store, sms.masterKey) } = {}) {
   payments ||= new PaymentService(store, { sms })
   payments.smsPackagePayments ||= new SmsPackagePaymentService(store, { sms, payments })
+  const chatAudit = new ChatComplianceAudit(store, support.moderation)
   const mailer = new Mailer(store)
   const usageBilling = new UsageBilling(store)
   const identityPackages = new IdentityPackageService(store, { billing: usageBilling })
@@ -248,6 +250,12 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         if (checkout) return json(await identity.createPackageCheckout({ ...body, packageId: checkout[1] }, requestBaseUrl(request)), 201)
         fail('实名核验接口不存在', 404)
       }
+      if (route.startsWith('/api/client/chat-audit/')) {
+        const caller = sms.verifyClient(request.headers, method, route, rawBody, body)
+        if (route === '/api/client/chat-audit/policy' && method === 'GET') return json(chatAudit.clientPolicy(caller))
+        if (route === '/api/client/chat-audit/daily' && method === 'POST') return json(await chatAudit.submitDaily(caller, body))
+        fail('聊天合规审查接口不存在', 404)
+      }
       if (route === '/api/sms/receipts/aliyun' && method === 'POST') {
         sms.verifyReceipt(request.headers, rawBody)
         return json(sms.applyReceipts(body.reports))
@@ -320,6 +328,11 @@ export function createAuthorityServer(store, { secureCookie = false, staticDirec
         if (!session) fail('请先登录运营后台', 401)
         if (!['GET', 'HEAD'].includes(method) && !equal(request.headers['x-csrf-token'], session.csrf)) fail('请求校验失败，请刷新页面', 403)
         if (route.startsWith('/api/support-admin/')) return await support.owner(route, method, body, url.searchParams, session.username, json, response)
+        if (route === '/api/chat-audit/settings' && method === 'GET') return json(chatAudit.settings())
+        if (route === '/api/chat-audit/settings' && method === 'PUT') return json(chatAudit.saveSettings(body, session.username))
+        if (route === '/api/chat-audit/runs' && method === 'GET') return json(chatAudit.runs(url.searchParams.get('limit')))
+        const chatAuditRun = route.match(/^\/api\/chat-audit\/runs\/([0-9a-f-]{36})$/)
+        if (chatAuditRun && method === 'GET') return json(chatAudit.runDetail(chatAuditRun[1]))
         if (route === '/api/logout' && method === 'POST') { store.logout(token); response.setHeader('Set-Cookie', 'authority_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'); return json({ ok: true }) }
         if (route === '/api/data' && method === 'GET') return json(store.lists())
         if (route === '/api/wechat-open-platform' && method === 'GET') return json(wechat.settings())

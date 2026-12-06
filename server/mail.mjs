@@ -11,7 +11,8 @@ const EVENT_STYLES = {
   RENEWED: { label: '维护期续期', accent: '#157a55', soft: '#edf9f3' },
   ACTIVE: { label: '项目状态更新', accent: '#2563eb', soft: '#eff6ff' },
   EXPIRED: { label: '项目状态提醒', accent: '#b43b48', soft: '#fff1f2' },
-  PAUSED: { label: '项目状态提醒', accent: '#6b7280', soft: '#f3f4f6' }
+  PAUSED: { label: '项目状态提醒', accent: '#6b7280', soft: '#f3f4f6' },
+  CHAT_COMPLIANCE_ALERT: { label: '客户聊天合规告警', accent: '#b43b48', soft: '#fff1f2' }
 }
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]))
