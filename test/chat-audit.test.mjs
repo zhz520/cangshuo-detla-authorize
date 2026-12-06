@@ -6,6 +6,7 @@ import { SmsService } from '../server/sms.mjs'
 import { Support } from '../server/support.mjs'
 import { createAuthorityServer } from '../server/http.mjs'
 
+const auditDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.now() - 86400000)
 const masterKey = randomBytes(32).toString('base64')
 const sha256 = value => createHash('sha256').update(String(value)).digest('hex')
 
@@ -83,7 +84,7 @@ test('daily chat compliance audit verifies HMAC, redacts PII, deduplicates batch
           severity: 'high',
           category: 'fraud',
           reason: '诱导用户绕过平台私下转账 13800138000',
-          excerpt: '加我私人账户转款，联系 13800138000'
+          excerpt: '完整原文哨兵：加我私人账户转款，联系 13800138000'
         })
         findings.push({
           sessionRef: 'HALLUCINATED-REF',
@@ -145,7 +146,7 @@ test('daily chat compliance audit verifies HMAC, redacts PII, deduplicates batch
     // Submit daily batch with one clean session and one flagged session containing PII
     const payload = {
       instanceId: fixture.instance,
-      auditDate: '2026-12-05',
+      auditDate,
       batchIndex: 0,
       finalBatch: true,
       sessions: [
@@ -155,11 +156,25 @@ test('daily chat compliance audit verifies HMAC, redacts PII, deduplicates batch
         },
         {
           sessionRef: 'S-9001',
-          messages: [{ senderType: 'PLAYER', text: '别走平台了，直接私下转账，我手机 13800138000', at: '2026-12-05 20:10:00' }]
+          messages: [{ senderType: 'PLAYER', text: '别走平台了，直接私下转账，我手机 13800138000', at: 'SHOULD_NOT_REACH_MODEL' }]
         }
       ]
     }
     const raw = JSON.stringify(payload)
+    const dailyPath = '/api/client/chat-audit/daily'
+    const call = (body, nonce, signedBody = body) => fetch(base + dailyPath, {
+      method: 'POST',
+      headers: signedHeaders(fixture.instance, fixture.credential.secret, 'POST', dailyPath, signedBody, nonce),
+      body
+    })
+    assert.equal((await call(raw, 'nonce-tampered', raw + ' ')).status, 401)
+    assert.equal((await call(raw + ' '.repeat(65536), 'nonce-oversized')).status, 413)
+    assert.equal((await call(JSON.stringify({ ...payload, instanceId: randomUUID() }), 'nonce-mismatch')).status, 403)
+    assert.equal((await call(JSON.stringify({ ...payload, batchIndex: 1 }), 'nonce-out-of-order')).status, 409)
+    fixture.store.db.prepare('UPDATE projects SET maintenance_until=? WHERE id=?').run('2020-01-01T00:00:00Z', fixture.project)
+    assert.equal((await call(raw, 'nonce-expired-project')).status, 403)
+    fixture.store.db.prepare('UPDATE projects SET maintenance_until=? WHERE id=?').run('2028-12-01T00:00:00Z', fixture.project)
+    assert.equal((await fetch(base + '/api/chat-audit/settings')).status, 401)
     const dailyRes = await fetch(base + '/api/client/chat-audit/daily', {
       method: 'POST',
       headers: signedHeaders(fixture.instance, fixture.credential.secret, 'POST', '/api/client/chat-audit/daily', raw, 'nonce-audit-daily-1'),
@@ -174,7 +189,10 @@ test('daily chat compliance audit verifies HMAC, redacts PII, deduplicates batch
 
     // Ensure phone number was redacted BEFORE sending to AI provider
     assert.equal(fixture.aiCalls.length, 1)
-    assert.doesNotMatch(fixture.aiCalls[0].parsed.messages[1].content, /13800138000/)
+    assert.doesNotMatch(fixture.aiCalls[0].parsed.messages[1].content, /13800138000|SHOULD_NOT_REACH_MODEL/)
+
+    assert.equal((await call(raw, 'nonce-audit-daily-1')).status, 401)
+    assert.equal((await call(JSON.stringify({ ...payload, finalBatch: false }), 'nonce-change-final')).status, 409)
 
     // Retry same batch -> idempotent (no second AI call, no duplicate email)
     const retryRes = await fetch(base + '/api/client/chat-audit/daily', {
@@ -208,7 +226,9 @@ test('daily chat compliance audit verifies HMAC, redacts PII, deduplicates batch
     const detail = await detailRes.json()
     assert.equal(detail.findings.length, 1)
     assert.equal(detail.findings[0].session_ref, 'S-9001')
-    assert.doesNotMatch(detail.findings[0].excerpt, /13800138000/)
+    assert.equal(detail.findings[0].excerpt, '')
+    assert.equal(detail.findings[0].reason, detail.findings[0].label)
+    assert.doesNotMatch(JSON.stringify(detail) + mails[0].body, /完整原文哨兵|私下转账 13800138000/)
   } finally {
     await new Promise(resolve => server.close(resolve))
     fixture.store.close()
@@ -234,7 +254,7 @@ test('clean daily chat batch records COMPLETED without queuing alert email', asy
     })
     const raw = JSON.stringify({
       instanceId: fixture.instance,
-      auditDate: '2026-12-05',
+      auditDate,
       batchIndex: 0,
       finalBatch: true,
       sessions: [{ sessionRef: 'S-100', messages: [{ senderType: 'USER', text: '老板已上号，准时开打', at: '2026-12-05 18:00:00' }] }]
