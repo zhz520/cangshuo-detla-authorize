@@ -94,6 +94,11 @@ try{
    await navigate('公众号模板')
    await expect(page.locator('.workspace-panel-title').filter({hasText:'数据列表'})).toHaveCount(0)
    await expect(page).toHaveURL(/#wechatTemplates$/)
+   // The page title is outside the animated viewport; wait for entry and drawer dismissal.
+   await expect(page.locator('.workspace')).not.toHaveAttribute('inert','')
+   await page.locator('[data-motion-page="wechatTemplates"]').evaluate(async el=>{
+     await Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{})))
+   })
    await page.getByRole('button',{name:'新增方案',exact:true}).click()
    const newScheme=page.getByRole('dialog',{name:'新增模板方案'})
    await newScheme.waitFor()
