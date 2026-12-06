@@ -99,7 +99,26 @@ try{
    await page.locator('[data-motion-page="wechatTemplates"]').evaluate(async el=>{
      await Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{})))
    })
-   await page.getByRole('button',{name:'新增方案',exact:true}).click()
+   const newSchemeButton=page.getByRole('button',{name:'新增方案',exact:true})
+   if(item.engine===webkit){
+     // Linux WebKit's mobile actionability frame callback can stall here.
+     // Require a real stable, hit-testable touch target; do not force/dispatch a click.
+     await expect(newSchemeButton).toBeVisible()
+     await expect(newSchemeButton).toBeEnabled()
+     await newSchemeButton.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+     let previous, target
+     await expect.poll(async()=>{
+       const point=await newSchemeButton.evaluate(el=>{
+         const r=el.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2
+         return el.contains(document.elementFromPoint(x,y))?{x,y}:null
+       })
+       const stable=point&&previous&&Math.abs(point.x-previous.x)<0.5&&Math.abs(point.y-previous.y)<0.5
+       previous=point
+       if(stable)target=point
+       return Boolean(stable)
+     }).toBe(true)
+     await page.touchscreen.tap(target.x,target.y)
+   }else await newSchemeButton.click()
    const newScheme=page.getByRole('dialog',{name:'新增模板方案'})
    await newScheme.waitFor()
    await newScheme.evaluate(async el=>{await Promise.all(el.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{})))})
