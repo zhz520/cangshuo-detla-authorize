@@ -150,7 +150,13 @@ try {
     await page.goto(base+path,{waitUntil:'commit'})
     await expect(page.getByRole('status')).toContainText('正在打开')
     await expect.poll(()=>attempts).toBeGreaterThan(0)
+    // The first document can show the manual recovery alert while reload is pending.
+    // Wait for the expected reload to commit before asserting on the final document.
+    const reload = chunk==='authority-ui'
+      ? page.waitForEvent('framenavigated', frame => frame===page.mainFrame() && frame.url()===base+path)
+      : null
     unblock()
+    if(reload) await reload
     await expect(page.getByRole('alert')).toContainText(status)
     assert.equal(documents,chunk==='authority-ui'?2:1,'only one automatic document reload across entries')
     page.off('request',countDocument)
